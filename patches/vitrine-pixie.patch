@@ -95,7 +95,7 @@ index 15cb1a9..62ed1a7 100644
  - `tweak/Sources/Shared/Pixie/OfflineLyricsStore.swift` writes the row. It encodes the row with the Swift types
    Spotify itself uses for these rows, looked up in the app at run time, so the bytes match what Spotify reads, and
    checks that the row decodes back to the same lines. If those types are missing, the row does not decode back the
-@@ -232,7 +265,8 @@ To check that a build has it, check that `offline_lyrics.applied` is `true` in t
+@@ -232,7 +265,7 @@ To check that a build has it, check that `offline_lyrics.applied` is `true` in t
  To check it on the phone, download a song and watch `make log` for `[spotifyglass] offline lyrics: <track> saved, <n> lines from
  <source>`. Only songs downloaded after a build with this feature was installed get lyrics; to give an older download
  lyrics, remove it and download it again. The rows carry a fixed gray background, not colors taken from the song, so
@@ -104,7 +104,7 @@ index 15cb1a9..62ed1a7 100644
  
  ## Updating for a new Spotify build
  
-@@ -282,6 +316,13 @@ downloaded after two Spotify state reports. On 9.2.4, Vitrine's log also showed
+@@ -282,6 +315,8 @@ downloaded after two Spotify state reports. On 9.2.4, Vitrine's log also showed
  attributes being rewritten. This does not show that offline playback, export, other download types,
  long-term licenses or other builds work.
  
