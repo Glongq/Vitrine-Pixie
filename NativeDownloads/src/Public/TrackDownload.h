@@ -1,8 +1,20 @@
 #pragma once
 #import <Foundation/Foundation.h>
 void SAPInstallTrackDownloader(void);
+// The URI of the song playing, or nil.
+NSString *SAPCurrentTrackURI(void);
 void SAPDownloadCurrentTrack(void (^message)(NSString *));
 void SAPDownloadCurrentAlbum(void (^message)(NSString *));
+// The same downloads for a track or album named by URI. `message` gets each status line, on any thread.
+void SAPDownloadTrack(NSString *trackURI, NSString *title, void (^message)(NSString *));
+// As SAPDownloadTrack, with the last line sent to `done` instead, with whether it failed, on the main thread.
+// Vitrine finds it with dlsym for its player menus, so it stays exported.
+__attribute__((visibility("default"))) void SAPDownloadTrackReporting(NSString *trackURI, NSString *title, void (^progress)(NSString *), void (^done)(NSString *text, BOOL failure));
+// The track's offline state as Spotify reports it, on the main thread: 0 not downloaded, 1 error, 2 expired,
+// 3 downloaded, 4 awaiting redownload, 5 downloading, 6 waiting, 7 waiting over the device limit; -1 when
+// it could not be read. Vitrine finds it with dlsym to label its Download items.
+__attribute__((visibility("default"))) void SAPReadTrackOfflineState(NSString *trackURI, void (^completion)(NSInteger state));
+void SAPDownloadAlbum(NSString *albumURI, void (^message)(NSString *));
 void SAPCancelTrackDownload(void);
 void SAPVerifyCurrentTrack(void (^message)(NSString *));
 BOOL SAPTrackDownloadActive(void);

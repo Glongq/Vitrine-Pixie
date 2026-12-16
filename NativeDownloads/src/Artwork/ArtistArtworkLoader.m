@@ -202,4 +202,3 @@ dispatch_block_t SAPArtistArtworkLoadForTesting(NSString *url,void (^completion)
     return [[SAPArtistArtworkLoader shared]loadURL:url completion:completion];
 }
 #endif
-

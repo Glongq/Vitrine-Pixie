@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 
 UIImage *SAPArtistArtworkPlaceholder(void);
+NSString *SAPReleaseKindTitle(NSString *category);
 NSString *SAPArtistReleaseCategoryTitle(NSDictionary *release);
 NSString *SAPArtistTrackCounter(NSUInteger downloaded,NSUInteger total);
 UIImageView *SAPArtistStateIcon(NSString *symbol,UIColor *color,NSString *label);

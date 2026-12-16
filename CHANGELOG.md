@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-16 — Vitrine 1.0.0-beta.22 + Pixie Manager v1.5
+
+- Updated Vitrine to 1.0.0-beta.22 (Spotify 9.2.4); the overlay is now one patch for Vitrine commit `3af48ad`
+- Pixie menu as in EeveeSpotify + Pixie 1.5: Download and Offline Backup, Export, Lyrics, Troubleshooting
+- Builds for Spotify versions without a target profile (for example 9.2.8), patched by code shape; export is off there
+- Offline lyrics from Vitrine's lyrics sources on Pixie's Lyrics page; downloaded again after a source change
+- The player's lyrics button works offline
+- The Offline access state shows right away at launch
+- Offline devices moved to Troubleshooting
+- Fixed: the app could freeze at an offline launch
+- GitHub Actions builds the IPA from your own decrypted Spotify IPA
+- Known issue: on Spotify 9.2.8, opening Offline Backup hangs the app
+
 ## 2026-11-06 — Pixie Manager v1.4
 
 - Export downloaded tracks to files: M4A (default) or Ogg

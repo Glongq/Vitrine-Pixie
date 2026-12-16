@@ -274,7 +274,7 @@ SAP_EXPORT OSStatus AudioUnitSetProperty(AudioUnit unit, AudioUnitPropertyID pro
         // rejected that callback even though all import hooks were running.
         bool supportedUnit = description.componentType == kAudioUnitType_FormatConverter
             || (description.componentType == kAudioUnitType_Output && element == 0);
-        if (incoming->inputProc && incoming->inputProc != render && (scope == kAudioUnitScope_Input || scope == kAudioUnitScope_Global) 
+        if (incoming->inputProc && incoming->inputProc != render && (scope == kAudioUnitScope_Input || scope == kAudioUnitScope_Global)
             && described == noErr && supportedUnit) {
             pthread_mutex_lock(&setupLock);
             unsigned index = atomic_load(&contextCount);

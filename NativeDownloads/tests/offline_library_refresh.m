@@ -161,7 +161,7 @@ int main(void) {@autoreleasepool {
     [root refreshCatalog];[root refreshCatalog];assert(requests.count==5 && cancellations==1);
     deliver(3,@[a,b],nil);assert(state.tracks.count==2 && [state.tracks.firstObject[@"uri"]isEqual:@"b"] && state.catalogCancel!=nil);
     deliver(4,@[],nil);assert(state.tracks!=nil && state.tracks.count==0 && state.artists.count==0 && state.selectedURIs.count==0);
-    [root refreshCatalog];assert(!root.loadingSpinner.animating && [root.loadingLabel.text isEqual:@"No downloaded tracks"]);
+    [root refreshCatalog];assert(!root.loadingSpinner.animating && [root.loadingLabel.text isEqual:@"No downloaded tracks\nTracks you download in Spotify show up here, sorted by artist and album. To add some, download an album or a playlist in Spotify."]);
     state.dismissed=YES;deliver(5,@[a],nil);assert(state.tracks.count==0);
     puts("PASS: superseded/dismissed callbacks ignored; successful empty refresh replaces old rows without blocking next check");
     root=openManager(@[]);[root viewDidAppear:NO];assert(requests.count==1 && !root.loadingSpinner.animating);

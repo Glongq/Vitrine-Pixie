@@ -78,9 +78,12 @@
     double fraction=self.packaging?self.packageFraction:(ids.count?(double)done/ids.count:0);
     if([self.phase isEqual:@"ready"])fraction=1;
     NSString *message=self.message?:@"Preparing files…";
+    // While preparing, the export reports the current track's name; the page shows it untranslated.
+    BOOL named=self.message && [self.phase isEqual:@"preparing"] && [ids containsObject:self.currentURI];
     if(!self.terminal && !self.packaging && ![ids containsObject:self.currentURI])message=done==ids.count?@"Files prepared · Waiting for the remaining selection":@"Waiting for selected files…";
-    if(!self.terminal && !self.packaging && encoding)message=[NSString stringWithFormat:@"Converting to M4A · %lu active",(unsigned long)encoding];
-    return @{@"visible":@(ids.count>0),@"phase":self.phase?:@"preparing",@"completed":@(done),@"total":@(ids.count),@"failed":@(failed),@"fraction":@(fraction),@"message":message,@"active":@(!self.terminal)};
+    BOOL converting=!self.terminal && !self.packaging && encoding;
+    if(converting){message=[NSString stringWithFormat:@"Converting to M4A · %lu active",(unsigned long)encoding];named=NO;}
+    return @{@"visible":@(ids.count>0),@"phase":self.phase?:@"preparing",@"completed":@(done),@"total":@(ids.count),@"failed":@(failed),@"fraction":@(fraction),@"message":message,@"message_is_name":@(named),@"converting":@(converting?encoding:0),@"active":@(!self.terminal)};
 }
 - (NSString *)stateForTrackURI:(NSString *)uri {
     if(!uri.length||![self.identities containsObject:uri])return nil;

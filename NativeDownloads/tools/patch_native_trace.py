@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from functools import cache
 from pathlib import Path
-from patch_native_restrictions import layout,branch,UUID
+from patch_native_restrictions import layout,branch,UUID,text_tail_padding
 from patch_key_request_mode import DLSYM_STUB,_verify_dlsym_binding
 
 SYMBOL=b'SAPTraceNativeBoundary\0'
@@ -18,29 +18,6 @@ from pixie_target import PROFILE
 POINTS = [(point["name"], int(point["address"], 16), int(point["cave"], 16),
            bytes.fromhex(point["original"]), point["kind"])
           for point in PROFILE["trace_points"]]
-
-def text_tail_padding(data):
-    """Return unused file-backed __TEXT space after its final declared section."""
-    cursor=32
-    for _ in range(struct.unpack_from('<I',data,16)[0]):
-        command,length=struct.unpack_from('<II',data,cursor)
-        if command==0x19 and data[cursor+8:cursor+24].split(b'\0')[0]==b'__TEXT':
-            fileoff,filesize=struct.unpack_from('<QQ',data,cursor+40)
-            count=struct.unpack_from('<I',data,cursor+64)[0]
-            if length<72 or 72+count*80>length or fileoff+filesize>len(data):
-                raise ValueError('Invalid executable text section table')
-            section_end=fileoff
-            for index in range(count):
-                section=cursor+72+index*80
-                size=struct.unpack_from('<Q',data,section+40)[0]
-                offset=struct.unpack_from('<I',data,section+48)[0]
-                if offset:
-                    if offset<fileoff or offset+size>fileoff+filesize:
-                        raise ValueError('Text section exceeds its file-backed segment')
-                    section_end=max(section_end,offset+size)
-            return section_end,fileoff+filesize
-        cursor+=length
-    raise ValueError('Executable text segment absent')
 
 @cache
 def template(kind):
@@ -139,7 +116,7 @@ def patch(data):
         name,address,cave,expected,kind=point;code=trampoline(point);target=off(cave,len(code));source=off(address,len(expected))
         header_padding=end<=target and target+len(code)<=first
         tail_padding=tail_start<=target and target+len(code)<=tail_end
-        if protection&5!=5 or not (header_padding or tail_padding) or any(data[target:target+len(code)]):raise ValueError('Trace padding is occupied or unavailable')
+        if protection&5!=5 or not (header_padding or tail_padding) or any(out[target:target+len(code)]):raise ValueError('Trace padding is occupied or unavailable')
         if data[source:source+len(expected)]!=expected:raise ValueError(f'Trace {name} prologue differs')
         if kind==0 and data[source+4:source+8]!=bytes.fromhex('20013fd6'):raise ValueError('Native key call target instruction differs')
         out[target:target+len(code)]=code;struct.pack_into('<I',out,source,branch(address,cave))

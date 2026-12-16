@@ -3,6 +3,7 @@
 #import "OfflineDevices.h"
 #import "TrackExport.h"
 #import "OfflineLibraryUI.h"
+#import "OfflineLibraryCatalog.h"
 #import "NativeDownloadQuality.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -12,8 +13,12 @@
 #import "Diagnostics.h"
 #import "DiagnosticTrace.h"
 #import "TrackJournal.h"
+#import "TargetProfile.h"
 #import "GitHubIcon.h"
 #import "PixiePageController.h"
+#import "OfflineBackup.h"
+#import "PixieFeedback.h"
+#import "TrackDownload.h"
 #include <math.h>
 
 static NSString *const SAPUIChanged=@"SAPDownloadSettingsChanged";
@@ -27,6 +32,67 @@ static NSString *settingsInstallStatus=@"not_attempted";
 NSDictionary *SAPDownloadSettingsInstallReport(void) {
     return @{@"installed":@(settingsInstalled),@"status":settingsInstallStatus};
 }
+
+// Turning Offline access off asks the way Spotify's own switch does: a short glass bottom sheet in Spotify's fonts
+// with a green Turn off pill and Cancel, plus the explicit warning that every download is removed.
+static UIFont *SAPSpotifyFont(NSString *name,NSString *cyrillic,CGFloat size,UIFontWeight fallback) {
+    UIFont *font=[UIFont fontWithName:name size:size];
+    if(!font)return [UIFont systemFontOfSize:size weight:fallback];
+    UIFontDescriptor *cyr=[UIFontDescriptor fontDescriptorWithName:cyrillic size:size];
+    return [UIFont fontWithDescriptor:[font.fontDescriptor fontDescriptorByAddingAttributes:@{UIFontDescriptorCascadeListAttribute:@[cyr]}] size:size];
+}
+@interface SAPOfflineAccessOffSheet : UIViewController
+@property(nonatomic,copy) dispatch_block_t confirmed;
+@property(nonatomic,strong) UIStackView *stack;
+@end
+@implementation SAPOfflineAccessOffSheet
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor=UIColor.clearColor;
+    UIVisualEffect *effect;
+    if(@available(iOS 26.0,*))effect=[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+    else effect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark];
+    UIVisualEffectView *material=[[UIVisualEffectView alloc]initWithEffect:effect];
+    material.frame=self.view.bounds;material.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:material];
+    UILabel *title=[UILabel new];title.text=SAPT(@"Turn off offline access?");
+    title.font=SAPSpotifyFont(@"SpotifyMixUITitleVar-Bold",@"SpotifyMixUITitleCyrillic-Bold",20,UIFontWeightBold);
+    title.textColor=UIColor.whiteColor;title.textAlignment=NSTextAlignmentCenter;title.numberOfLines=0;
+    UILabel *message=[UILabel new];message.text=SAPT(@"You won't be able to play content when you're offline on this device. All your downloads will be removed.");
+    message.font=SAPSpotifyFont(@"SpotifyMixUI-Regular",@"SpotifyMixUICyrillic-Regular",14,UIFontWeightRegular);
+    message.textColor=[UIColor colorWithWhite:1 alpha:.7];message.textAlignment=NSTextAlignmentCenter;message.numberOfLines=0;
+    UIFont *buttonFont=SAPSpotifyFont(@"SpotifyMixUI-Bold",@"SpotifyMixUICyrillic-Bold",16,UIFontWeightBold);
+    UIButton *turnOff=[UIButton buttonWithType:UIButtonTypeSystem];
+    [turnOff setTitle:SAPT(@"Turn off") forState:UIControlStateNormal];
+    [turnOff setTitleColor:UIColor.blackColor forState:UIControlStateNormal];turnOff.titleLabel.font=buttonFont;
+    turnOff.backgroundColor=[UIColor colorWithRed:30/255. green:215/255. blue:96/255. alpha:1];
+    turnOff.layer.cornerRadius=24;turnOff.contentEdgeInsets=UIEdgeInsetsMake(0,24,0,24);
+    [turnOff addTarget:self action:@selector(turnOff) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *cancel=[UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:SAPT(@"Cancel") forState:UIControlStateNormal];
+    [cancel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];cancel.titleLabel.font=buttonFont;
+    [cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[title,message,turnOff,cancel]];
+    stack.axis=UILayoutConstraintAxisVertical;stack.alignment=UIStackViewAlignmentCenter;
+    [stack setCustomSpacing:10 afterView:title];[stack setCustomSpacing:24 afterView:message];[stack setCustomSpacing:12 afterView:turnOff];
+    stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];self.stack=stack;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:36],
+        [stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:28],[stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-28],
+        [title.widthAnchor constraintEqualToAnchor:stack.widthAnchor],[message.widthAnchor constraintEqualToAnchor:stack.widthAnchor],
+        [turnOff.heightAnchor constraintEqualToConstant:48],[cancel.heightAnchor constraintEqualToConstant:44],
+    ]];
+}
+// The sheet is exactly as tall as its content, like Spotify's.
+- (CGFloat)contentHeightForWidth:(CGFloat)width {
+    [self loadViewIfNeeded];
+    CGSize size=[self.stack systemLayoutSizeFittingSize:CGSizeMake(MAX(width-56,1),UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    return 36+size.height+12;
+}
+- (void)turnOff {dispatch_block_t confirmed=self.confirmed;self.confirmed=nil;[self dismissViewControllerAnimated:YES completion:confirmed];}
+- (void)cancel {self.confirmed=nil;[self dismissViewControllerAnimated:YES completion:nil];}
+@end
 
 // Resolve Spotify's bottom chrome once per page. Layout callbacks only read
 // the cached views' current geometry; there is no timer or playback hook.
@@ -183,9 +249,9 @@ static UITableViewCell *SAPSettingsCell(UITableView *table,NSString *title,NSStr
 @end
 
 static NSString *SAPObservedValue(id value) {
-    if(!value||value==NSNull.null)return @"Unavailable";
+    if(!value||value==NSNull.null)return SAPT(@"Unavailable");
     if([value isKindOfClass:NSNumber.class])return [value stringValue];
-    return [value isKindOfClass:NSString.class]&&[value length]?value:@"Unavailable";
+    return [value isKindOfClass:NSString.class]&&[value length]?SAPT(value):SAPT(@"Unavailable");
 }
 static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
     UITableViewCell *cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
@@ -199,9 +265,10 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 }
 @interface SAPDetailsSettings : SAPSettingsTable
 @property(nonatomic) NSUInteger detailsGeneration;
+@property(nonatomic) BOOL checkingCompatibility;
 @end
 @implementation SAPDetailsSettings
-- (void)viewDidLoad {[super viewDidLoad];self.title=@"Audio diagnostics";self.tableView.separatorInset=UIEdgeInsetsMake(0,20,0,20);}
+- (void)viewDidLoad {[super viewDidLoad];self.title=SAPT(@"Download status");self.tableView.separatorInset=UIEdgeInsetsMake(0,20,0,20);}
 - (void)refresh {
     NSUInteger expected=++self.detailsGeneration;__weak typeof(self) weak=self;
     [SAPSettingsActions loadDetails:NO completion:^(NSDictionary *value){
@@ -209,47 +276,54 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
     }];
 }
 - (void)viewWillDisappear:(BOOL)animated {self.detailsGeneration++;[super viewWillDisappear:animated];}
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return 4;}
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {return section==0?6:section==1?8:section==2?6:5;}
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {return @[@"Audio",@"Status",@"Offline checks",@"Hooks / traces"][section];}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return 2;}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {return section==0?8:7;}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {return @[SAPT(@"Status"),SAPT(@"Offline checks")][section];}
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if(section==0)return SAPDiagnosticsEnabled()?@"Observed values only. Refresh reads the existing diagnostics snapshot.":@"Diagnostics are off. Collection and polling are stopped. Retained observations may be stale; missing data is unavailable.";
-    if(section==1)return @"Unique tracks by final observed state. This is the retained journal snapshot, not your entire library.";
-    if(section==2)return @"Native source: Spotify's in-process offline API. Refresh quotas and licenses in Download compatibility for a new explicit check.";
-    return @"Detailed events remain in Send log.";
+    if(section==0)return SAPDiagnosticsEnabled()?SAPT(@"Unique tracks by final observed state. This is the retained journal snapshot, not your entire library."):SAPT(@"Diagnostics are off. These are retained observations and may be stale. Enable Diagnostics to collect new download status.");
+    return SAPT(@"Native source: Spotify's in-process offline API. Use Refresh quotas and licenses below for a new explicit check.");
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
-    if(index.section==2 && index.row==5)return SAPSettingsCell(table,@"Check current track",@"Read this track's native offline status",@"checkmark.circle.fill",UIColor.systemGreenColor,NO);
+    if(index.section==1 && index.row==6) {
+        UITableViewCell *cell=SAPSettingsCell(table,SAPT(@"Refresh quotas and licenses"),self.checkingCompatibility?SAPT(@"Checking Spotify…"):SAPT(@"Read current native quotas and device license status"),@"arrow.clockwise.circle.fill",UIColor.systemOrangeColor,NO);
+        cell.userInteractionEnabled=!self.checkingCompatibility;return cell;
+    }
+    if(index.section==1 && index.row==5)return SAPSettingsCell(table,SAPT(@"Check current track"),SAPT(@"Read this track's native offline status"),@"checkmark.circle.fill",UIColor.systemGreenColor,NO);
     NSDictionary *report=self.snapshot[@"report"]?:@{};NSString *label,*value;
-    if(index.section==1) {
-        NSArray *labels=@[@"Downloaded",@"Downloading",@"Waiting",@"Paused",@"Errors",@"Limit reached",@"Not downloaded",@"Expired"];
+    if(index.section==0) {
+        NSArray *labels=@[SAPT(@"Downloaded"),SAPT(@"Downloading"),SAPT(@"Waiting"),SAPT(@"Paused"),SAPT(@"Errors"),SAPT(@"Limit reached"),SAPT(@"Not downloaded"),SAPT(@"Expired")];
         NSArray *keys=@[@"downloaded",@"downloading",@"waiting",@"awaiting_redownload",@"error",@"waiting_limit_exceeded",@"not_downloaded",@"expired"];
         NSDictionary *counts=report[@"track_journal"][@"state_counts"];
-        label=labels[index.row];value=[counts isKindOfClass:NSDictionary.class]?SAPObservedValue(counts[keys[index.row]]?:@0):@"Unavailable";
-    }else if(index.section==0) {
-        label=@[@"PCM confirmed",@"Callbacks",@"Frames",@"PCM bytes",@"Format",@"Output"][index.row];
-        if(index.row==4)value=report[@"sample_rate"]&&report[@"channels"]?[NSString stringWithFormat:@"%@ Hz · %@ ch · %@ bit",report[@"sample_rate"],report[@"channels"],SAPObservedValue(report[@"bits_per_channel"])]:@"Unavailable";
-        else value=SAPObservedValue(report[@[@"pcm_confirmed",@"callbacks",@"frames",@"pcm_bytes",@"format",@"route"][index.row]]);
-    }else if(index.section==2) {
+        label=labels[index.row];value=[counts isKindOfClass:NSDictionary.class]?SAPObservedValue(counts[keys[index.row]]?:@0):SAPT(@"Unavailable");
+    }else if(index.section==1) {
         NSDictionary *check=report[@"compatibility_check"],*sources=check[@"sources"],*license=sources[@"licenses"];
-        label=@[@"Native check",@"Free device slots",@"Offline playback",@"Local track quota",@"Local device read"][index.row];
+        label=@[SAPT(@"Native check"),SAPT(@"Free device slots"),SAPT(@"Offline playback"),SAPT(@"Local track quota"),SAPT(@"Local device read")][index.row];
         if(index.row==0) {
             NSString *status=check[@"status"];
             double age=NSDate.date.timeIntervalSince1970-[check[@"finished_at"]doubleValue];
-            value=check[@"finished_at"]?[NSString stringWithFormat:@"%@ · %@",SAPObservedValue(status),age>90?@"stale":@"recent snapshot"]:SAPObservedValue(status);
+            value=check[@"finished_at"]?[NSString stringWithFormat:@"%@ · %@",SAPObservedValue(status),age>90?SAPT(@"stale"):SAPT(@"recent snapshot")]:SAPObservedValue(status);
         }else if(index.row==1)value=[license[@"read_status"]isEqual:@"received"]&&license[@"free_licenses"]&&license[@"max_licenses"]?[NSString stringWithFormat:@"%@ / %@",license[@"free_licenses"],license[@"max_licenses"]]:SAPObservedValue(license[@"read_status"]);
-        else if(index.row==2)value=[sources[@"playback"][@"read_status"]isEqual:@"received"]?([sources[@"playback"][@"allowed"]boolValue]?@"Allowed":@"Not allowed"):SAPObservedValue(sources[@"playback"][@"read_status"]);
+        else if(index.row==2)value=[sources[@"playback"][@"read_status"]isEqual:@"received"]?([sources[@"playback"][@"allowed"]boolValue]?SAPT(@"Allowed"):SAPT(@"Not allowed")):SAPObservedValue(sources[@"playback"][@"read_status"]);
         else if(index.row==3)value=sources[@"native"][@"current_tracks"]&&sources[@"native"][@"music_limit"]?[NSString stringWithFormat:@"%@ / %@",sources[@"native"][@"current_tracks"],sources[@"native"][@"music_limit"]]:SAPObservedValue(sources[@"native"][@"read_status"]);
         else value=SAPObservedValue(sources[@"local_device"][@"read_status"]);
-    }else {
-        label=@[@"AV hooks",@"AU calls",@"Callback errors",@"Trace active",@"Trace run"][index.row];
-        value=index.row<3?SAPObservedValue(report[@[@"objc_hooks",@"au_set_calls",@"callback_errors"][index.row]]):SAPObservedValue(report[@"trace_coverage"][index.row==3?@"active":@"run_id"]);
     }
     return SAPPlainSettingsCell(label,value);
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
     [table deselectRowAtIndexPath:index animated:YES];
-    if(index.section==2 && index.row==5)[SAPSettingsActions perform:SAPSettingsVerify];
+    if(index.section==1 && index.row==5)[SAPSettingsActions perform:SAPSettingsVerify];
+    if(index.section==1 && index.row==6 && !self.checkingCompatibility) {
+        self.checkingCompatibility=YES;[self.tableView reloadData];
+        __weak typeof(self) weak=self;
+        [SAPSettingsActions refreshDownloadCompatibility:^(NSDictionary *result){
+            typeof(self) page=weak;if(!page)return;
+            page.checkingCompatibility=NO;[page refresh];
+            if(!page.viewIfLoaded.window || page.presentedViewController)return;
+            UIAlertController *status=[UIAlertController alertControllerWithTitle:SAPT(@"Quota and license check") message:SAPDownloadCompatibilityText(result) preferredStyle:UIAlertControllerStyleAlert];
+            [status addAction:[UIAlertAction actionWithTitle:SAPT(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+            [page presentViewController:status animated:YES completion:nil];
+        }];
+    }
 }
 
 @end
@@ -270,7 +344,7 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
         if([device[@"offline_enabled"]boolValue])[enabled addObject:device];
     self.enabledDevices=enabled;
 }
-- (void)viewDidLoad {[super viewDidLoad];self.title=@"Offline devices";self.tableView.separatorInset=UIEdgeInsetsMake(0,20,0,20);}
+- (void)viewDidLoad {[super viewDidLoad];self.title=SAPT(@"Offline devices");self.tableView.separatorInset=UIEdgeInsetsMake(0,20,0,20);}
 - (void)refresh {
     if(self.busy)return;self.busy=YES;self.readError=nil;[self.tableView reloadData];
     NSUInteger expected=++self.refreshGeneration;
@@ -289,54 +363,54 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     if(section==1) {
         NSDictionary *current=self.currentDevice;
-        if(current)return [NSString stringWithFormat:@"%@ (current)",[current[@"name"]length]?current[@"name"]:@"Spotify device"];
-        return @"Current device";
+        if(current)return [NSString stringWithFormat:SAPT(@"%@ (current)"),[current[@"name"]length]?current[@"name"]:SAPT(@"Spotify device")];
+        return SAPT(@"Current device");
     }
-    return section==0?@"Devices":@"Source checks";
+    return section==0?SAPT(@"Devices"):SAPT(@"Source checks");
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if(section==2) {
-        if(self.busy)return @"Refreshing native and direct sources…";
+        if(self.busy)return SAPT(@"Refreshing native and direct sources…");
         double age=NSDate.date.timeIntervalSince1970-[self.plan[@"created_at"]doubleValue];
-        if(self.plan&&age>90)return @"This snapshot is stale. Refresh before changing registrations.";
-        return self.readError?:self.plan[@"detail"]?:@"Native and direct source states agree. Each change is sent once and verified by a fresh read.";
+        if(self.plan&&age>90)return SAPT(@"This snapshot is stale. Refresh before changing registrations.");
+        return self.readError?:self.plan[@"detail"]?:SAPT(@"Native and direct source states agree. Each change is sent once and verified by a fresh read.");
     }
-    if(section==0)return @"Only devices with offline access enabled are shown. Swipe left to disable offline access. Cached tracks on that copy may become unavailable.";
-    return @"Play one track online on this device, then refresh if authentication or the local device identity is unavailable.";
+    if(section==0)return SAPT(@"Only devices with offline access enabled are shown. Swipe left to disable offline access. Cached tracks on that copy may become unavailable.");
+    return SAPT(@"Play one track online on this device, then refresh if authentication or the local device identity is unavailable.");
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     if(index.section==2) {
-        NSString *value=index.row==0?SAPObservedValue(self.plan[@"native_read_status"]):index.row==1?SAPObservedValue(self.plan[@"direct_read_status"]):self.plan[@"free_licenses"]?[NSString stringWithFormat:@"%@ / %@",self.plan[@"free_licenses"],self.plan[@"max_licenses"]]:@"Unavailable";
-        return SAPPlainSettingsCell(@[@"Native source",@"Direct source",[NSString stringWithFormat:@"Free / maximum slots (%@)",self.plan[@"quota_source"]?:@"unavailable"]][index.row],value);
+        NSString *value=index.row==0?SAPObservedValue(self.plan[@"native_read_status"]):index.row==1?SAPObservedValue(self.plan[@"direct_read_status"]):self.plan[@"free_licenses"]?[NSString stringWithFormat:@"%@ / %@",self.plan[@"free_licenses"],self.plan[@"max_licenses"]]:SAPT(@"Unavailable");
+        return SAPPlainSettingsCell(@[SAPT(@"Native source"),SAPT(@"Direct source"),[NSString stringWithFormat:SAPT(@"Free / maximum slots (%@)"),self.plan[@"quota_source"]?:@"unavailable"]][index.row],value);
     }
     if(index.section==1) {
         BOOL enable=self.actionsAllowed&&self.currentDevice&&![self.currentDevice[@"offline_enabled"]boolValue];
-        NSString *title=self.actionsAllowed&&[self.currentDevice[@"offline_enabled"]boolValue]?@"Offline enabled on this device":@"Enable offline on this device";
-        UITableViewCell *cell=SAPSettingsCell(table,title,self.busy?@"Checking…":self.actionsAllowed&&[self.currentDevice[@"offline_enabled"]boolValue]?@"Offline enabled":enable?@"Uses one available slot":@"Refresh to confirm the current registration",@"iphone.badge.play",UIColor.systemBlueColor,NO);
+        NSString *title=self.actionsAllowed&&[self.currentDevice[@"offline_enabled"]boolValue]?SAPT(@"Offline enabled on this device"):SAPT(@"Enable offline on this device");
+        UITableViewCell *cell=SAPSettingsCell(table,title,self.busy?SAPT(@"Checking…"):self.actionsAllowed&&[self.currentDevice[@"offline_enabled"]boolValue]?SAPT(@"Offline enabled"):enable?SAPT(@"Uses one available slot"):SAPT(@"Refresh to confirm the current registration"),@"iphone.badge.play",UIColor.systemBlueColor,NO);
         cell.userInteractionEnabled=enable;cell.selectionStyle=enable?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;return cell;
     }
     if(!self.devices.count) {
         BOOL unavailable=!self.plan||self.readError;
-        return SAPPlainSettingsCell(self.busy?@"Offline devices":unavailable?@"Device list unavailable":@"No offline-enabled devices",
-            self.busy?@"Loading…":unavailable?@"Refresh to read the current list":@"No active offline registrations in this snapshot");
+        return SAPPlainSettingsCell(self.busy?SAPT(@"Offline devices"):unavailable?SAPT(@"Device list unavailable"):SAPT(@"No offline-enabled devices"),
+            self.busy?SAPT(@"Loading…"):unavailable?SAPT(@"Refresh to read the current list"):SAPT(@"No active offline registrations in this snapshot"));
     }
     NSDictionary *device=self.devices[index.row];NSString *cache=device[@"cache_id"]?:@"";
     NSString *suffix=[cache substringFromIndex:cache.length>8?cache.length-8:0];
     NSString *identifier=device[@"device_id"]?:@"";NSString *deviceSuffix=[identifier substringFromIndex:identifier.length>8?identifier.length-8:0];
-    NSString *name=[device[@"name"]length]?device[@"name"]:@"Spotify device";
-    NSString *subtitle=[device[@"registration_status"]isEqual:@"not_registered"]?@"Not registered (not listed)":[device[@"offline_enabled"]boolValue]?@"Offline enabled":@"Offline disabled";
+    NSString *name=[device[@"name"]length]?device[@"name"]:SAPT(@"Spotify device");
+    NSString *subtitle=[device[@"registration_status"]isEqual:@"not_registered"]?SAPT(@"Not registered (not listed)"):[device[@"offline_enabled"]boolValue]?SAPT(@"Offline enabled"):SAPT(@"Offline disabled");
     NSUInteger matchingNames=0,matchingIdentifiers=0;
     for(NSDictionary *candidate in self.devices) {
-        NSString *candidateName=[candidate[@"name"]length]?candidate[@"name"]:@"Spotify device";
+        NSString *candidateName=[candidate[@"name"]length]?candidate[@"name"]:SAPT(@"Spotify device");
         if([candidateName isEqual:name]) {
             matchingNames++;if([candidate[@"device_id"]isEqual:identifier])matchingIdentifiers++;
         }
     }
-    if(matchingNames>1)subtitle=[NSString stringWithFormat:@"%@ · Device %@",subtitle,deviceSuffix];
-    if(matchingIdentifiers>1)subtitle=[NSString stringWithFormat:@"%@ · Cache %@",subtitle,suffix];
+    if(matchingNames>1)subtitle=[NSString stringWithFormat:SAPT(@"%@ · Device %@"),subtitle,deviceSuffix];
+    if(matchingIdentifiers>1)subtitle=[NSString stringWithFormat:SAPT(@"%@ · Cache %@"),subtitle,suffix];
     UITableViewCell *cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     UIListContentConfiguration *content=[UIListContentConfiguration subtitleCellConfiguration];
-    content.text=[device[@"is_current_device"]boolValue]?[name stringByAppendingString:@" (current)"]:name;content.secondaryText=subtitle;
+    content.text=[device[@"is_current_device"]boolValue]?[name stringByAppendingString:SAPT(@" (current)")]:name;content.secondaryText=subtitle;
     content.textProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     content.secondaryTextProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     content.secondaryTextProperties.color=UIColor.secondaryLabelColor;content.secondaryTextProperties.numberOfLines=0;
@@ -347,167 +421,306 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 - (void)showResult:(NSString *)title message:(NSString *)message {
     if(!self.view.window)return;
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:alert animated:YES completion:nil];
+    [alert addAction:[UIAlertAction actionWithTitle:SAPT(@"OK") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:alert animated:YES completion:nil];
 }
 - (void)enableCurrent {
     if(!self.actionsAllowed||!self.currentDevice||[self.currentDevice[@"offline_enabled"]boolValue])return;
     self.busy=YES;[self.tableView reloadData];
     SAPEnableOfflineOnCurrentDevice(^(NSDictionary *result,NSString *error){
-        self.busy=NO;[self refresh];[self showResult:error?@"Enable not confirmed":@"Offline registration confirmed" message:error?:@"Spotify confirms offline access for this exact device. Audio playback has not been tested."];
+        self.busy=NO;[self refresh];[self showResult:error?SAPT(@"Enable not confirmed"):SAPT(@"Offline registration confirmed") message:error?:SAPT(@"Spotify confirms offline access for this exact device. Audio playback has not been tested.")];
     });
 }
 - (void)confirmDisable:(NSDictionary *)device {
     if(!self.actionsAllowed)return;
     NSString *cache=device[@"cache_id"],*suffix=[cache substringFromIndex:cache.length>8?cache.length-8:0];
     NSString *identifier=device[@"device_id"];NSString *deviceSuffix=[identifier substringFromIndex:identifier.length>8?identifier.length-8:0];
-    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:@"Disable offline access?" message:[NSString stringWithFormat:@"%@ · Device %@ · Cache %@\n\nCached tracks on this copy may become unavailable offline. The registration and free slot will be verified after the command.",device[@"name"]?:@"Spotify device",deviceSuffix,suffix] preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Disable offline access" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:SAPT(@"Disable offline access?") message:[NSString stringWithFormat:SAPT(@"%@ · Device %@ · Cache %@\n\nCached tracks on this copy may become unavailable offline. The registration and free slot will be verified after the command."),device[@"name"]?:SAPT(@"Spotify device"),deviceSuffix,suffix] preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Disable offline access") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         if(!self.actionsAllowed)return;self.busy=YES;[self.tableView reloadData];
         SAPDisableOfflineDevice(self.plan[@"id"],device[@"selection_token"],^(NSDictionary *result,NSString *error){
-            self.busy=NO;[self refresh];[self showResult:error?@"Disable not confirmed":@"Offline access disabled" message:error?:[NSString stringWithFormat:@"Free device slots: %@ / %@.",result[@"free_licenses"],result[@"max_licenses"]]];
+            self.busy=NO;[self refresh];[self showResult:error?SAPT(@"Disable not confirmed"):SAPT(@"Offline access disabled") message:error?:[NSString stringWithFormat:SAPT(@"Free device slots: %@ / %@."),result[@"free_licenses"],result[@"max_licenses"]]];
         });
     }]];[self presentViewController:confirm animated:YES completion:nil];
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)index {
     if(index.section!=0||(NSUInteger)index.row>=self.devices.count||!self.actionsAllowed)return nil;
     NSDictionary *device=self.devices[index.row];if([device[@"synthetic_record"]boolValue]||![device[@"offline_enabled"]boolValue])return nil;
-    UIContextualAction *action=[UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Remove" handler:^(UIContextualAction *action,UIView *view,void (^done)(BOOL)){done(YES);[self confirmDisable:device];}];
+    UIContextualAction *action=[UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:SAPT(@"Remove") handler:^(UIContextualAction *action,UIView *view,void (^done)(BOOL)){done(YES);[self confirmDisable:device];}];
     UISwipeActionsConfiguration *configuration=[UISwipeActionsConfiguration configurationWithActions:@[action]];configuration.performsFirstActionWithFullSwipe=NO;return configuration;
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {[table deselectRowAtIndexPath:index animated:YES];if(index.section==1)[self enableCurrent];}
 @end
 
-@interface SAPDownloadsSettings : SAPSettingsTable
-@property(nonatomic) BOOL checkingCompatibility;
-@property(nonatomic) BOOL qualityOffer;
-@property(nonatomic,strong) UIView *qualityHeader;
-@property(nonatomic,strong) id qualityObserver;
+// The host owns the lyrics sources, queue and store: Vitrine's SGPixieLyricsBridge (its own lyrics sources), or
+// EeveeSpotify's downloader. The companion only presents controls and obtains a fresh, validated native catalog
+// for the explicit backfill action.
+static Class SAPLyricsBridge(void) {return NSClassFromString(@"SGPixieLyricsBridge")?:NSClassFromString(@"EeveeOfflineLyricsDownloader");}
+static NSDictionary *SAPLyricsSnapshot(void) {
+    Class cls=SAPLyricsBridge();SEL selector=NSSelectorFromString(@"settingsSnapshot");
+    return [cls respondsToSelector:selector]?((id(*)(id,SEL))objc_msgSend)(cls,selector):@{};
+}
+// Counts wrap only after a "·" separator, so a label never splits from its number.
+static NSString *SAPLyricsCountsText(NSString *text) {
+    NSString *glued=[text stringByReplacingOccurrencesOfString:@" " withString:@" "];
+    return [glued stringByReplacingOccurrencesOfString:@" · " withString:@" · "];
+}
+// The native catalog read belongs to the download action, not to a page's lifetime.
+static dispatch_block_t SAPLyricsCatalogCancel;
+static id SAPLyricsCatalogObserver;
+@interface SAPLyricsSettings : SAPSettingsTable
+@property(nonatomic,strong) NSDictionary *lyrics;
+@property(nonatomic,strong) id lyricsObserver;
+@property(nonatomic) BOOL scanning,clearing;
+@property(nonatomic) NSUInteger scanCompleted,scanTotal;
+@property(nonatomic,strong) UIView *progressHeader,*progressPanel;
+@property(nonatomic,strong) UILabel *progressTitle,*progressDetail;
+@property(nonatomic,strong) UIProgressView *progressBar;
+@property(nonatomic,strong) UIButton *progressAction;
+@property(nonatomic,strong) NSLayoutConstraint *progressActionHeight;
+@property(nonatomic) BOOL updatingProgressPanel,displayedScan,displayedRefresh;
 @end
-@implementation SAPDownloadsSettings
-- (void)viewDidLoad {
-    [super viewDidLoad];self.title=SAPL(@"Менеджер загрузок Pixie",@"Pixie Download Manager");
-    [self updateQualityOffer];
-    __weak typeof(self) weak=self;
-    self.qualityObserver=[NSNotificationCenter.defaultCenter addObserverForName:SAPNativeDownloadQualityOfferDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){[weak updateQualityOffer];}];
+@implementation SAPLyricsSettings
+- (void)viewDidLoad {[super viewDidLoad];self.title=SAPT(@"Lyrics");}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];__weak typeof(self) weak=self;
+    self.lyricsObserver=[NSNotificationCenter.defaultCenter addObserverForName:@"EeveeOfflineLyricsSettingsChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){[weak refresh];}];
 }
-- (void)dealloc {if(_qualityObserver)[NSNotificationCenter.defaultCenter removeObserver:_qualityObserver];}
-- (void)updateQualityOffer {
-    self.qualityOffer=SAPShouldOfferNativeDownloadQuality();[self layoutQualityOffer];
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];if(self.lyricsObserver)[NSNotificationCenter.defaultCenter removeObserver:self.lyricsObserver];self.lyricsObserver=nil;
 }
-- (void)qualityOfferTapped {
-    // Persist suppression and remove the header before native navigation starts.
-    SAPDismissNativeDownloadQualityOfferAndOpenSettings();
+- (void)dealloc {if(_lyricsObserver)[NSNotificationCenter.defaultCenter removeObserver:_lyricsObserver];}
+- (void)viewDidLayoutSubviews {[super viewDidLayoutSubviews];[self layoutProgressPanel:NO];}
+- (void)refresh {
+    self.lyrics=SAPLyricsSnapshot();self.scanning=[self.lyrics[@"scan_active"]boolValue];
+    self.scanCompleted=[self.lyrics[@"scan_completed"]unsignedIntegerValue];self.scanTotal=[self.lyrics[@"scan_total"]unsignedIntegerValue];
+    [self.tableView reloadData];
+    [self updateProgressPanel];
 }
-- (void)viewDidLayoutSubviews {[super viewDidLayoutSubviews];[self layoutQualityOffer];}
-- (void)layoutQualityOffer {
-    if(!self.qualityOffer) {
-        // Avoid assigning nil to an already empty table header on every layout.
-        if(self.qualityHeader && self.tableView.tableHeaderView==self.qualityHeader)self.tableView.tableHeaderView=nil;
-        self.qualityHeader=nil;return;
+- (BOOL)busy {return self.scanning || ([self.lyrics[@"batch"][@"active"]boolValue] && ![self.lyrics[@"batch"][@"kind"]isEqual:@"refresh"]);}
+// Match Downloaded tracks' active progress panel. Lyrics have only a Cancel action.
+- (void)updateProgressPanel {
+    if(self.updatingProgressPanel || !self.isViewLoaded)return;
+    self.updatingProgressPanel=YES;
+    NSDictionary *batch=self.lyrics[@"batch"];
+    BOOL refresh=[batch[@"kind"]isEqual:@"refresh"] && !self.scanning;
+    if(![self downloadsOn] || (!self.scanning && ![batch[@"active"]boolValue])) {
+        if(self.progressHeader && self.tableView.tableHeaderView==self.progressHeader)self.tableView.tableHeaderView=nil;
+        self.updatingProgressPanel=NO;return;
     }
-    if(!self.qualityHeader) {
-        UIView *header=UIView.new;
-        UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
-        UIButtonConfiguration *configuration=[UIButtonConfiguration plainButtonConfiguration];
-        configuration.title=@"Downloads are set to Normal; switch to High in Spotify settings.";
-        configuration.baseForegroundColor=UIColor.systemGreenColor;
-        configuration.contentInsets=NSDirectionalEdgeInsetsMake(12,0,12,0);
-        configuration.titleTextAttributesTransformer=^NSDictionary *(NSDictionary *attributes){NSMutableDictionary *result=attributes.mutableCopy;result[NSFontAttributeName]=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];return result;};
-        button.configuration=configuration;button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeading;
-        button.titleLabel.numberOfLines=0;button.titleLabel.adjustsFontForContentSizeCategory=YES;
-        [button addTarget:self action:@selector(qualityOfferTapped) forControlEvents:UIControlEventTouchUpInside];
-        button.translatesAutoresizingMaskIntoConstraints=NO;[header addSubview:button];
-        [NSLayoutConstraint activateConstraints:@[[button.leadingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.leadingAnchor],[button.trailingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.trailingAnchor],[button.topAnchor constraintEqualToAnchor:header.topAnchor],[button.bottomAnchor constraintEqualToAnchor:header.bottomAnchor]]];
-        self.qualityHeader=header;
+    BOOL continuing=self.tableView.tableHeaderView==self.progressHeader && self.displayedScan==self.scanning && self.displayedRefresh==refresh;
+    if(!self.progressHeader) {
+        self.progressHeader=UIView.new;self.progressHeader.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+        self.progressPanel=UIView.new;self.progressPanel.backgroundColor=[UIColor colorWithWhite:1 alpha:0.1008];self.progressPanel.translatesAutoresizingMaskIntoConstraints=NO;
+        self.progressPanel.layer.cornerRadius=24;self.progressPanel.layer.cornerCurve=kCACornerCurveContinuous;
+        self.progressTitle=UILabel.new;self.progressTitle.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];self.progressTitle.textColor=UIColor.labelColor;self.progressTitle.adjustsFontForContentSizeCategory=YES;
+        self.progressTitle.numberOfLines=1;self.progressTitle.lineBreakMode=NSLineBreakByTruncatingTail;
+        self.progressDetail=UILabel.new;self.progressDetail.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];self.progressDetail.textColor=UIColor.secondaryLabelColor;self.progressDetail.adjustsFontForContentSizeCategory=YES;
+        self.progressDetail.numberOfLines=2;self.progressDetail.lineBreakMode=NSLineBreakByTruncatingTail;
+        for(UILabel *label in @[self.progressTitle,self.progressDetail]) {
+            label.translatesAutoresizingMaskIntoConstraints=NO;[label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+        }
+        self.progressBar=[[UIProgressView alloc]initWithProgressViewStyle:UIProgressViewStyleDefault];self.progressBar.progressTintColor=UIColor.systemGreenColor;self.progressBar.translatesAutoresizingMaskIntoConstraints=NO;
+        self.progressAction=[UIButton buttonWithType:UIButtonTypeSystem];self.progressAction.translatesAutoresizingMaskIntoConstraints=NO;
+        UIButtonConfiguration *button=[UIButtonConfiguration filledButtonConfiguration];button.buttonSize=UIButtonConfigurationSizeSmall;button.baseForegroundColor=UIColor.whiteColor;button.baseBackgroundColor=UIColor.systemGray4Color;button.cornerStyle=UIButtonConfigurationCornerStyleCapsule;
+        button.contentInsets=NSDirectionalEdgeInsetsMake(5,10,5,10);button.titleLineBreakMode=NSLineBreakByTruncatingTail;
+        button.titleTextAttributesTransformer=^NSDictionary *(NSDictionary *attributes){NSMutableDictionary *result=[attributes mutableCopy];result[NSFontAttributeName]=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];return result;};
+        self.progressAction.configuration=button;[self.progressAction setTitle:SAPT(@"Cancel") forState:UIControlStateNormal];
+        [self.progressAction addTarget:self action:@selector(cancelDownload) forControlEvents:UIControlEventTouchUpInside];
+        self.progressAction.titleLabel.numberOfLines=1;self.progressAction.titleLabel.adjustsFontSizeToFitWidth=YES;self.progressAction.titleLabel.minimumScaleFactor=0.6;
+        self.progressActionHeight=[self.progressAction.heightAnchor constraintEqualToConstant:30];
+        [self.progressHeader addSubview:self.progressPanel];
+        for(UIView *child in @[self.progressTitle,self.progressDetail,self.progressBar,self.progressAction])[self.progressPanel addSubview:child];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.progressPanel.leadingAnchor constraintEqualToAnchor:self.progressHeader.layoutMarginsGuide.leadingAnchor],
+            [self.progressPanel.trailingAnchor constraintEqualToAnchor:self.progressHeader.layoutMarginsGuide.trailingAnchor],
+            [self.progressPanel.topAnchor constraintEqualToAnchor:self.progressHeader.topAnchor constant:8],
+            [self.progressPanel.bottomAnchor constraintEqualToAnchor:self.progressHeader.bottomAnchor constant:-8],
+            [self.progressAction.topAnchor constraintEqualToAnchor:self.progressPanel.topAnchor constant:10],
+            [self.progressAction.trailingAnchor constraintEqualToAnchor:self.progressPanel.trailingAnchor constant:-14],
+            [self.progressAction.widthAnchor constraintEqualToConstant:76],self.progressActionHeight,
+            [self.progressTitle.leadingAnchor constraintEqualToAnchor:self.progressPanel.leadingAnchor constant:16],
+            [self.progressTitle.trailingAnchor constraintEqualToAnchor:self.progressAction.leadingAnchor constant:-12],
+            [self.progressTitle.centerYAnchor constraintEqualToAnchor:self.progressAction.centerYAnchor],
+            [self.progressDetail.leadingAnchor constraintEqualToAnchor:self.progressPanel.leadingAnchor constant:16],
+            [self.progressDetail.trailingAnchor constraintEqualToAnchor:self.progressPanel.trailingAnchor constant:-16],
+            [self.progressDetail.topAnchor constraintEqualToAnchor:self.progressAction.bottomAnchor constant:8],
+            [self.progressBar.leadingAnchor constraintEqualToAnchor:self.progressPanel.leadingAnchor constant:16],
+            [self.progressBar.trailingAnchor constraintEqualToAnchor:self.progressPanel.trailingAnchor constant:-16],
+            [self.progressBar.topAnchor constraintEqualToAnchor:self.progressDetail.bottomAnchor constant:10],
+            [self.progressBar.heightAnchor constraintEqualToConstant:4],
+            [self.progressBar.bottomAnchor constraintEqualToAnchor:self.progressPanel.bottomAnchor constant:-14]]];
     }
-    CGFloat width=self.tableView.bounds.size.width;if(width<=0)return;
-    self.qualityHeader.directionalLayoutMargins=self.tableView.directionalLayoutMargins;
-    CGSize size=[self.qualityHeader systemLayoutSizeFittingSize:CGSizeMake(width,UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGRect frame=CGRectMake(0,0,width,ceil(size.height));
-    BOOL resized=!CGRectEqualToRect(self.qualityHeader.frame,frame);
-    if(resized)self.qualityHeader.frame=frame;
-    if(self.tableView.tableHeaderView!=self.qualityHeader || resized)self.tableView.tableHeaderView=self.qualityHeader;
+    NSUInteger done=self.scanning?self.scanCompleted:[batch[@"completed"]unsignedIntegerValue];
+    NSUInteger total=self.scanning?self.scanTotal:[batch[@"total"]unsignedIntegerValue];
+    NSString *title=refresh?SAPT(@"Updating lyrics · %lu / %lu"):SAPT(@"Downloading lyrics · %lu / %lu");
+    if(self.scanning)title=SAPT(@"Checking downloads · %lu / %lu");
+    self.progressTitle.text=[NSString stringWithFormat:title,(unsigned long)done,(unsigned long)total];
+    self.progressDetail.text=self.scanning?SAPT(@"Preparing lyrics download…"):
+        SAPLyricsCountsText([NSString stringWithFormat:SAPT(@"Saved %@ · already saved %@ · failed %@ · not found %@"),
+            batch[@"saved"]?:@0,batch[@"skipped"]?:@0,batch[@"failed"]?:@0,batch[@"not_found"]?:@0]);
+    float fraction=total?MIN(1,(float)done/total):0;
+    BOOL animate=continuing && self.progressBar.window!=nil && fraction>self.progressBar.progress && !UIAccessibilityIsReduceMotionEnabled();
+    if(!continuing || fraction!=self.progressBar.progress || UIAccessibilityIsReduceMotionEnabled())[self.progressBar setProgress:fraction animated:animate];
+    self.displayedScan=self.scanning;
+    self.displayedRefresh=refresh;
+    [self layoutProgressPanel:YES];self.updatingProgressPanel=NO;
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return 5;}
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if(section==0)return [self.snapshot[@"download_active"]boolValue]?3:2;
-    if(section==1)return 3;
-    if(section==3)return 4;
-    if(section==2)return 2;
-    return 2;
+- (void)layoutProgressPanel:(BOOL)insert {
+    if(!self.progressHeader || (!insert && self.tableView.tableHeaderView!=self.progressHeader))return;
+    CGFloat width=self.tableView.bounds.size.width;
+    if(width<=0)return;
+    UIEdgeInsets margins=self.tableView.layoutMargins;
+    UIEdgeInsets headerMargins=UIEdgeInsetsMake(0,MAX(16,margins.left),0,MAX(16,margins.right));
+    if(!UIEdgeInsetsEqualToEdgeInsets(headerMargins,self.progressHeader.layoutMargins))self.progressHeader.layoutMargins=headerMargins;
+    CGFloat actionHeight=ceil(MAX(30,MAX(self.progressTitle.font.lineHeight,[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1].lineHeight+10)));
+    if(fabs(self.progressActionHeight.constant-actionHeight)>.5)self.progressActionHeight.constant=actionHeight;
+    CGFloat detailWidth=MAX(1,width-headerMargins.left-headerMargins.right-32);
+    if(fabs(self.progressDetail.preferredMaxLayoutWidth-detailWidth)>.5)self.progressDetail.preferredMaxLayoutWidth=detailWidth;
+    CGFloat detailHeight=ceil([self.progressDetail sizeThatFits:CGSizeMake(detailWidth,CGFLOAT_MAX)].height);
+    CGFloat height=16+10+actionHeight+8+detailHeight+10+4+14;
+    CGSize size=CGSizeMake(width,height);BOOL resized=!CGSizeEqualToSize(self.progressHeader.bounds.size,size);
+    if(resized)self.progressHeader.frame=(CGRect){CGPointZero,size};
+    if(self.tableView.tableHeaderView!=self.progressHeader || resized)self.tableView.tableHeaderView=self.progressHeader;
 }
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return @[@"Download",@"Download compatibility",@"Export",@"Diagnostics",@"Me"][section];
+- (void)cancelDownload {
+    dispatch_block_t cancel=SAPLyricsCatalogCancel;SAPLyricsCatalogCancel=nil;
+    Class cls=SAPLyricsBridge();SEL selector=NSSelectorFromString(@"cancelDownloads");
+    if([cls respondsToSelector:selector])((void(*)(id,SEL))objc_msgSend)(cls,selector);
+    if(cancel)cancel();
+    [self refresh];
 }
+// Everything except the switch appears only while lyrics downloading is on.
+- (BOOL)downloadsOn {return [self.lyrics[@"enabled"]boolValue];}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return [self downloadsOn]?2:1;}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {return section==0?([self downloadsOn]?2:1):2;}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {return section==0?SAPT(@"Downloading"):SAPT(@"Saved lyrics");}
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if(section==0) {
-        NSDictionary *startup=self.snapshot[@"jailbreak_bootstrap"];
-        if(startup&&![startup[@"native_patches_ready"]boolValue])return [NSString stringWithFormat:@"Pixie could not initialize downloads (%@). Supported Spotify: 9.1.90. Detected: %@. Menu and logs remain available.",startup[@"reason"],startup[@"detected_spotify_version"]];
-        return @"Downloads stay in Spotify. Audio export creates files you can save to Files or share.";
-    }
-    if(section==1) {
-        NSDictionary *mode=self.snapshot[@"key_request_mode"];
-        return [NSString stringWithFormat:@"%@\n\nOnly change settings in this menu if downloads are not working.",mode[@"detail"]?:@""];
-    }
-    if(section==4)return @"Spotify 9.1.90 · Vitrine-Pixie v1.4.";
-    if(section==2)return @"Export downloaded Spotify audio to external apps or Files from Pixie or Spotify’s Share as file option. Choose a destination in the share sheet. The selected format applies to future exports.";
-    if(section==3)return @"Enable Diagnostics for detailed passive events.";
-    return nil;
+    if(section==1)return SAPT(@"Deleting lyrics keeps your music. Removing a downloaded song also removes its saved lyrics.");
+    return [NSString stringWithFormat:SAPT(@"Source: %@. Save lyrics alongside music. Turning this off keeps existing lyrics. Karaoke keeps its own switch. One song loads at a time, with at least 0.5 seconds between requests to each site; the playing song goes first."),self.lyrics[@"source"]?:@"—"];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
-    NSString *title,*subtitle=nil,*symbol;UIColor *color;BOOL chevron=NO;
-    if(index.section==0) {
-        NSArray *titles=@[[self.snapshot[@"download_active"]boolValue]?@"Track download status":@"Download current track",@"Download current track's album",@"Cancel download"];
-        title=titles[index.row];symbol=@[@"arrow.down.circle.fill",@"square.stack.fill",@"xmark.circle.fill"][index.row];
-        color=index.row==2?UIColor.systemOrangeColor:UIColor.systemGreenColor;
-    }else if(index.section==1) {
-        NSDictionary *mode=self.snapshot[@"key_request_mode"];
-        if(index.row==2)return SAPSettingsCell(table,@"Offline devices",@"Review registrations and offline access",@"externaldrive.badge.person.crop",UIColor.systemOrangeColor,YES);
-        if(index.row==1) {
-            return SAPSettingsCell(table,@"Refresh quotas and licenses",self.checkingCompatibility?@"Checking Spotify's reported state…":@"Read only · no licenses or downloads are reset",@"arrow.clockwise",UIColor.systemBlueColor,NO);
+    if(index.section==1) {
+        if(index.row==0){
+            NSUInteger count=[self.lyrics[@"tracks"]unsignedIntegerValue];
+            NSString *format=count==1?SAPT(@"Lyrics for %lu song"):SAPT(@"Lyrics for %lu songs");
+            NSString *title=[NSString stringWithFormat:format,(unsigned long)count];
+            NSUInteger genius=[self.lyrics[@"genius_tracks"]unsignedIntegerValue];
+            NSString *detail=genius?[NSString stringWithFormat:SAPT(@"From Genius: %lu"),(unsigned long)genius]:nil;
+            UITableViewCell *cell=SAPSettingsCell(table,title,detail,@"music.note.list",UIColor.systemPurpleColor,NO);
+            UILabel *size=[UILabel new];size.text=[NSByteCountFormatter stringFromByteCount:[self.lyrics[@"bytes"]longLongValue] countStyle:NSByteCountFormatterCountStyleFile];
+            size.textColor=UIColor.secondaryLabelColor;size.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];[size sizeToFit];
+            cell.accessoryView=size;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
         }
-        NSInteger configured=[mode[@"configured_mode"]integerValue];
-        title=@"Configured request mode";
-        NSNumber *last=mode[@"last_selector_returned_mode"];
-        subtitle=self.checkingCompatibility?@"Checking quotas and licenses…":([mode[@"configuration_source"]isEqual:@"verified_direct_instruction"]||[mode[@"configuration_source"]isEqual:@"verified_static_trace_argument"])?@"Verified fixed argument in the executable":
-            (last && last.integerValue>=0?[NSString stringWithFormat:@"Last selector returned %@ · authorization unconfirmed",last]:@"No selector invocation observed this launch");
-        symbol=@"arrow.triangle.2.circlepath";color=UIColor.systemOrangeColor;chevron=YES;
-        UITableViewCell *cell=SAPSettingsCell(table,title,subtitle,symbol,color,chevron);
-        UILabel *status=[UILabel new];status.font=[UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightBold];
-        status.text=configured<0?@"?":configured==0?@"0":@"1";
-        status.textColor=configured==0?UIColor.systemGreenColor:configured==1?UIColor.systemRedColor:UIColor.secondaryLabelColor;
-        [status sizeToFit];cell.accessoryView=status;
-        BOOL restore=[mode[@"restore_zero_supported"]boolValue];
-        cell.selectionStyle=restore?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;
-        cell.userInteractionEnabled=restore;
-        return cell;
-    }else if(index.section==2) {
-        if(index.row==1)return SAPSettingsCell(table,@"Downloaded tracks",@"Browse Spotify offline music",@"music.note.list",UIColor.systemGreenColor,YES);
-        UITableViewCell *cell=SAPSettingsCell(table,@"Use Ogg format",nil,@"waveform",UIColor.systemBlueColor,NO);
-        UISwitch *toggle=[UISwitch new];toggle.on=[SAPAudioExportFormat()isEqual:@"ogg"];toggle.accessibilityLabel=@"Use Ogg format";
-        [toggle addTarget:self action:@selector(oggFormatChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
-        cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
-    }else if(index.section==4) {
-        title=index.row==0?@"GitHub":@"Telegram channel";
-        subtitle=index.row==0?@"Glongq/Vitrine-Pixie":@"@glongqforks";
-        symbol=index.row==0?@"pixie.github":@"paperplane.fill";
-        color=index.row==0?UIColor.whiteColor:UIColor.systemBlueColor;chevron=YES;
-    }else {
-        title=@[@"Diagnostics",@"Audio diagnostics",@"Send log",@"Reset log"][index.row];
-        symbol=@[@"slider.horizontal.3",@"waveform.path.ecg",@"square.and.arrow.up",@"trash.fill"][index.row];color=index.row==3?UIColor.systemGrayColor:UIColor.systemTealColor;chevron=index.row==1;
-        if(index.row==3)subtitle=@"Clear previous logs and start a fresh history";
+        UITableViewCell *cell=SAPSettingsCell(table,SAPT(@"Delete saved lyrics"),nil,@"trash.fill",UIColor.systemRedColor,NO);
+        cell.userInteractionEnabled=!self.clearing;return cell;
     }
-    UITableViewCell *cell=SAPSettingsCell(table,title,subtitle,symbol,color,chevron);
-    if(index.section==3 && index.row==0) {
-        UISwitch *toggle=[UISwitch new];toggle.on=SAPDiagnosticsEnabled();
-        toggle.accessibilityLabel=SAPL(@"Диагностика",@"Diagnostics");toggle.accessibilityIdentifier=@"SpotifyDiagnosticsSwitch";
-        [toggle addTarget:self action:@selector(diagnosticsChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+    if(index.row==0) {
+        NSString *title=SAPT(@"Download lyrics");
+        UITableViewCell *cell=SAPSettingsCell(table,title,nil,@"text.quote",UIColor.systemPurpleColor,NO);
+        UISwitch *toggle=[UISwitch new];toggle.on=[self.lyrics[@"enabled"]boolValue];toggle.enabled=SAPLyricsBridge()!=Nil && !self.clearing;toggle.accessibilityLabel=title;
+        [toggle addTarget:self action:@selector(enabledChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
+    NSString *detail=nil;
+    if(![self.lyrics[@"available"]boolValue])detail=[self.lyrics[@"unavailable_reason"]length]?self.lyrics[@"unavailable_reason"]:SAPT(@"Turn on a lyrics source in Vitrine's Lyrics settings first");
+    BOOL allSaved=[self.lyrics[@"all_saved"]boolValue];
+    BOOL checking=[self.lyrics[@"statistics_loading"]boolValue];
+    // Nothing is missing, but some texts came from the Genius fallback: ask the selected provider again.
+    NSUInteger genius=[self.lyrics[@"genius_tracks"]unsignedIntegerValue];
+    BOOL recheck=allSaved&&genius>0;
+    if(![self busy] && checking)detail=SAPT(@"Checking saved lyrics…");
+    else if(![self busy] && recheck)detail=[NSString stringWithFormat:SAPT(@"From Genius: %lu"),(unsigned long)genius];
+    else if(![self busy] && [self.lyrics[@"library_known"]boolValue] && !allSaved)
+        detail=[NSString stringWithFormat:SAPT(@"Missing lyrics for %@ songs"),self.lyrics[@"library_missing"]?:@0];
+    NSString *title=recheck?SAPT(@"Re-check lyrics from Genius"):allSaved?([self.lyrics[@"library_total"]unsignedIntegerValue]?SAPT(@"All lyrics are downloaded"):SAPT(@"No downloaded songs")):SAPT(@"Download missing lyrics");
+    NSString *icon=recheck?@"arrow.clockwise.circle.fill":allSaved?@"checkmark.circle.fill":@"arrow.down.circle.fill";
+    UITableViewCell *cell=SAPSettingsCell(table,title,detail,icon,UIColor.systemGreenColor,NO);
+    cell.userInteractionEnabled=[self.lyrics[@"enabled"]boolValue]&&[self.lyrics[@"available"]boolValue]&&![self busy]&&!self.clearing&&(!allSaved||recheck)&&!checking;
+    if(!cell.userInteractionEnabled)cell.selectionStyle=UITableViewCellSelectionStyleNone;
     return cell;
 }
-- (void)oggFormatChanged:(UISwitch *)toggle {
-    [NSUserDefaults.standardUserDefaults setObject:toggle.on?@"ogg":@"m4a" forKey:@"PixieExportFormat"];
+- (void)enabledChanged:(UISwitch *)toggle {
+    if(!toggle.on && SAPLyricsCatalogCancel){SAPLyricsCatalogCancel();SAPLyricsCatalogCancel=nil;self.scanning=NO;}
+    Class cls=SAPLyricsBridge();SEL selector=NSSelectorFromString(@"setDownloadsEnabled:");
+    if([cls respondsToSelector:selector])((void(*)(id,SEL,BOOL))objc_msgSend)(cls,selector,toggle.on);
+    [UIView transitionWithView:self.tableView duration:0.25 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{[self refresh];} completion:nil];
+}
+- (void)showError:(NSString *)error {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:SAPT(@"Lyrics") message:SAPT(error) preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:SAPT(@"OK") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:alert animated:YES completion:nil];
+}
+- (void)downloadExisting {
+    if([self busy] || self.clearing || ([self.lyrics[@"all_saved"]boolValue] && ![self.lyrics[@"genius_tracks"]unsignedIntegerValue]))return;
+    self.scanning=YES;
+    if(!SAPLyricsCatalogObserver)SAPLyricsCatalogObserver=[NSNotificationCenter.defaultCenter addObserverForName:@"EeveeOfflineLyricsSettingsChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
+        if(SAPLyricsCatalogCancel && ![SAPLyricsSnapshot()[@"scan_active"]boolValue]){dispatch_block_t cancel=SAPLyricsCatalogCancel;SAPLyricsCatalogCancel=nil;cancel();}
+    }];
+    Class bridge=SAPLyricsBridge();SEL begin=NSSelectorFromString(@"beginLibraryScan");
+    if([bridge respondsToSelector:begin])((void(*)(id,SEL))objc_msgSend)(bridge,begin);
+    [self refresh];__weak typeof(self) weak=self;
+    SAPLyricsCatalogCancel=SAPFetchOfflineLibrary(^(NSUInteger done,NSUInteger total){
+        Class cls=SAPLyricsBridge();SEL update=NSSelectorFromString(@"libraryScanProgress:total:");
+        if([cls respondsToSelector:update])((void(*)(id,SEL,NSInteger,NSInteger))objc_msgSend)(cls,update,(NSInteger)done,(NSInteger)total);
+        [weak refresh];
+    },^(NSArray *tracks,NSString *error){
+        typeof(self) self=weak;SAPLyricsCatalogCancel=nil;self.scanning=NO;
+        if(![SAPLyricsSnapshot()[@"scan_active"]boolValue]){[self refresh];return;}
+        if(!tracks){Class cls=SAPLyricsBridge();SEL end=NSSelectorFromString(@"endLibraryScan");if([cls respondsToSelector:end])((void(*)(id,SEL))objc_msgSend)(cls,end);[self refresh];[self showError:error?:SAPT(@"Could not verify downloaded songs")];return;}
+        Class cls=SAPLyricsBridge();SEL selector=NSSelectorFromString(@"downloadForTracks:");
+        if([cls respondsToSelector:selector])((void(*)(id,SEL,id))objc_msgSend)(cls,selector,tracks);
+        [self refresh];
+        if(!tracks.count)[self showError:SAPT(@"Spotify reported no downloaded songs")];
+    });
+}
+- (void)deleteAll {
+    if(self.clearing)return;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:SAPT(@"Delete all saved lyrics?") message:SAPT(@"Your music stays. Pending lyrics downloads will stop. You can download lyrics again.") preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:SAPT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SAPT(@"Delete lyrics") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        if(SAPLyricsCatalogCancel){SAPLyricsCatalogCancel();SAPLyricsCatalogCancel=nil;self.scanning=NO;}
+        self.clearing=YES;[self refresh];Class cls=SAPLyricsBridge();SEL selector=NSSelectorFromString(@"deleteSavedLyricsWithCompletion:");
+        if([cls respondsToSelector:selector])((void(*)(id,SEL,id))objc_msgSend)(cls,selector,^(NSString *error){self.clearing=NO;[self refresh];if(error)[self showError:error];});
+        else {self.clearing=NO;[self refresh];}
+    }]];[self presentViewController:alert animated:YES completion:nil];
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
+    [table deselectRowAtIndexPath:index animated:YES];
+    if(index.section==1 && index.row==1){[self deleteAll];return;}
+    if(index.section==0 && index.row==1){[self downloadExisting];return;}
+}
+@end
+
+// Vitrine's Troubleshooting page: quota/license check, offline devices and Pixie's own diagnostics log.
+// Pixie 1.5 fixes the key request argument at build time, so the old request mode row is gone.
+@interface SAPTroubleshootingSettings : SAPSettingsTable
+@property(nonatomic) BOOL checkingCompatibility;
+@end
+@implementation SAPTroubleshootingSettings
+- (void)viewDidLoad {[super viewDidLoad];self.title=SAPT(@"Troubleshooting");}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return 2;}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {return section==0?2:4;}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
+    return section==0?SAPT(@"Download compatibility"):SAPT(@"Diagnostics");
+}
+- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if(section==1)return SAPT(@"Turn on Diagnostics to record each download step. Send the log with a bug report.");
+    return SAPDownloadCompatibilityText(self.snapshot[@"compatibility_check"]?:@{});
+}
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
+    if(index.section==1) {
+        NSString *title=@[SAPT(@"Diagnostics"),SAPT(@"Audio diagnostics"),SAPT(@"Send log"),SAPT(@"Reset log")][index.row];
+        NSString *symbol=@[@"slider.horizontal.3",@"waveform.path.ecg",@"square.and.arrow.up",@"trash.fill"][index.row];
+        UITableViewCell *cell=SAPSettingsCell(table,title,index.row==3?SAPT(@"Delete the saved log and start a new one"):nil,symbol,
+            index.row==3?UIColor.systemGrayColor:UIColor.systemTealColor,index.row==1);
+        if(index.row==0) {
+            UISwitch *toggle=[UISwitch new];toggle.on=SAPDiagnosticsEnabled();
+            toggle.accessibilityLabel=SAPT(@"Diagnostics");toggle.accessibilityIdentifier=@"SpotifyDiagnosticsSwitch";
+            [toggle addTarget:self action:@selector(diagnosticsChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+        }
+        return cell;
+    }
+    if(index.row==1)return SAPSettingsCell(table,SAPT(@"Offline devices"),SAPT(@"See which devices keep offline music"),@"externaldrive.badge.person.crop",UIColor.systemOrangeColor,YES);
+    return SAPSettingsCell(table,SAPT(@"Refresh quotas and licenses"),self.checkingCompatibility?SAPT(@"Checking…"):SAPT(@"Only reads. Nothing is reset or downloaded."),@"arrow.clockwise",UIColor.systemBlueColor,NO);
 }
 - (void)applyDiagnostics:(BOOL)enabled {
     BOOL before=SAPDiagnosticsEnabled();SAPDiagnosticsSetEnabled(enabled);
@@ -516,70 +729,217 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 - (void)requestDiagnostics:(BOOL)enabled {
     if(enabled==SAPDiagnosticsEnabled() || self.presentedViewController)return;
     if(!enabled){[self applyDiagnostics:NO];return;}
-    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:@"Are you sure?" message:@"Enable detailed diagnostics logging?" preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"No" style:UIAlertActionStyleCancel handler:nil]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Yes" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){[self applyDiagnostics:YES];}]];
+    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:SAPT(@"Turn On Detailed Logging?") message:SAPT(@"Pixie records each download step so you can send a log with a bug report. Leave it off otherwise.") preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Turn On") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){[self applyDiagnostics:YES];}]];
     [self presentViewController:confirm animated:YES completion:nil];
 }
 - (void)diagnosticsChanged:(UISwitch *)toggle {
     BOOL requested=toggle.on;[toggle setOn:SAPDiagnosticsEnabled() animated:YES];[self requestDiagnostics:requested];
 }
-- (void)slotMessage:(NSString *)title message:(NSString *)message {
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
     [table deselectRowAtIndexPath:index animated:YES];
     SAP_TRACE("ui","pixie_menu_selection",0,@{@"title":self.title?:@"",@"section":@(index.section),@"row":@(index.row)});
-    if(index.section==4) {
-        NSURL *url=[NSURL URLWithString:index.row==0?@"https://github.com/Glongq/Vitrine-Pixie":@"https://t.me/glongqforks"];
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];return;
+    if(index.section==1) {
+        if(index.row==0)[self requestDiagnostics:!SAPDiagnosticsEnabled()];
+        else if(index.row==1)[self.navigationController pushViewController:[SAPDetailsSettings new] animated:YES];
+        else [SAPSettingsActions perform:index.row==2?SAPSettingsSendLog:SAPSettingsResetJournal];
+        return;
     }
+    if(self.checkingCompatibility)return;
+    if(index.row==1){[self.navigationController pushViewController:[SAPOfflineDevicesSettings new] animated:YES];return;}
+    self.checkingCompatibility=YES;[self.tableView reloadData];
+    [SAPSettingsActions refreshDownloadCompatibility:^(NSDictionary *result){
+        self.checkingCompatibility=NO;[self refresh];
+        BOOL complete=[result[@"status"]isEqual:@"complete"];
+        SAPShowBanner(complete?SAPT(@"Check finished. The results are below."):SAPT(@"Some answers did not arrive. The results below are incomplete."),!complete);
+    }];
+}
+@end
+
+@interface SAPDownloadsSettings : SAPSettingsTable
+@property(nonatomic) BOOL changingBackup;
+@property(nonatomic,strong) id accessObserver;
+@property(nonatomic) BOOL qualityOffer;
+@property(nonatomic,strong) id qualityObserver;
+@end
+@implementation SAPDownloadsSettings
+- (void)viewDidLoad {
+    [super viewDidLoad];self.title=SAPT(@"Pixie Download Manager");
+    [self updateQualityOffer];
+    __weak typeof(self) weak=self;
+    self.qualityObserver=[NSNotificationCenter.defaultCenter addObserverForName:SAPNativeDownloadQualityOfferDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){[weak updateQualityOffer];}];
+    self.accessObserver=[NSNotificationCenter.defaultCenter addObserverForName:SAPOfflineAccessDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){[weak refreshBackup];}];
+}
+- (void)dealloc {
+    if(_qualityObserver)[NSNotificationCenter.defaultCenter removeObserver:_qualityObserver];
+    if(_accessObserver)[NSNotificationCenter.defaultCenter removeObserver:_accessObserver];
+}
+// Offline Backup is the download section's row. Its switch is Spotify's own Offline access, followed live as Spotify's
+// settings follow it and changed at once through the same core command; while it is on, the row shows the backup's
+// track count (read when the menu opens or the switch turns on) and a tap opens Spotify's backup page.
+- (void)refreshBackup {
+    [self.tableView reloadData];
+    if(SAPOfflineAccessLastState()!=1)return;
+    __weak typeof(self) weak=self;
+    SAPOfflineBackupRefreshCount(^(__unused NSInteger count){[weak.tableView reloadData];});
+}
+- (NSString *)backupDetail {
+    NSInteger state=SAPOfflineAccessLastState(),count=SAPOfflineBackupLastCount();
+    if(self.changingBackup)return SAPT(@"Changing…");
+    if(state<0)return SAPT(@"Spotify did not answer");
+    if(state==0)return SAPT(@"Off");
+    return count<0?SAPT(@"Open in Spotify"):[NSString stringWithFormat:SAPT(@"%@ tracks · open in Spotify"),@(count)];
+}
+- (void)setBackup:(BOOL)enabled {
+    self.changingBackup=YES;[self.tableView reloadData];
+    __weak typeof(self) weak=self;
+    SAPOfflineAccessSet(enabled,^(BOOL accepted,NSString *error){
+        typeof(self) page=weak;if(!page)return;
+        page.changingBackup=NO;[page.tableView reloadData];
+        if(accepted||page.presentedViewController)return;
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:SAPT(@"Downloads") message:[NSString stringWithFormat:SAPT(@"Spotify did not change Offline access. %@"),error?:@""] preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:SAPT(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+        [page presentViewController:alert animated:YES completion:nil];
+    });
+}
+- (void)backupChanged:(UISwitch *)toggle {
+    BOOL requested=toggle.on;[toggle setOn:SAPOfflineAccessLastState()==1 animated:YES];
+    if(requested){[self setBackup:YES];return;}
+    // Turning Offline access off removes every download, so it is confirmed first, in Spotify's own sheet style.
+    __weak typeof(self) weak=self;
+    dispatch_block_t confirmed=^{[weak setBackup:NO];};
+    if(@available(iOS 16.0,*)) {
+        SAPOfflineAccessOffSheet *sheet=[SAPOfflineAccessOffSheet new];sheet.confirmed=confirmed;
+        sheet.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;sheet.modalPresentationStyle=UIModalPresentationPageSheet;
+        UISheetPresentationController *presentation=sheet.sheetPresentationController;
+        CGFloat height=[sheet contentHeightForWidth:self.view.window.bounds.size.width?:UIScreen.mainScreen.bounds.size.width];
+        presentation.detents=@[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"pixie.offline-access-off" resolver:^CGFloat(__unused id<UISheetPresentationControllerDetentResolutionContext> context){return height;}]];
+        presentation.prefersGrabberVisible=YES;
+        // The glass material is the sheet's own view; the presentation adds no second background.
+        if(@available(iOS 26.1,*))presentation.backgroundEffect=[UIColorEffect effectWithColor:UIColor.clearColor];
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:SAPT(@"Turn off offline access?") message:SAPT(@"You won't be able to play content when you're offline on this device. All your downloads will be removed.") preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:SAPT(@"Turn off") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){confirmed();}]];
+    [self presentViewController:confirm animated:YES completion:nil];
+}
+// The download-quality offer is a real first section with one row in the same style as every other menu row.
+// It is shown only while Spotify's download quality is Normal and has never been High; a tap hides it for good.
+- (void)updateQualityOffer {
+    BOOL offer=SAPShouldOfferNativeDownloadQuality();
+    if(offer==self.qualityOffer)return;
+    self.qualityOffer=offer;[self.tableView reloadData];
+}
+- (void)viewWillAppear:(BOOL)animated {[super viewWillAppear:animated];[self updateQualityOffer];[self refreshBackup];}
+- (void)qualityOfferTapped {
+    // Persist suppression before native navigation starts; the notification then removes the row.
+    SAPDismissNativeDownloadQualityOfferAndOpenSettings();
+}
+// Topics: 0 download and Offline Backup, 1 download compatibility, 2 export, 3 lyrics, 4 troubleshooting, 5 about.
+// While Offline access is off Spotify keeps no downloads, so export is hidden. Saved lyrics stay, so their section
+// stays. Lyrics come from the host's sources (Vitrine's Lyrics sources). Troubleshooting is Vitrine's page: quotas,
+// offline devices and Pixie's own diagnostics log, so Offline devices is there only, not on this page.
+// Topics: 0 Offline Backup, 2 Export, 3 Lyrics, 4 Troubleshooting, 5 About.
+- (NSArray<NSNumber *> *)topics {
+    NSMutableArray *topics=[NSMutableArray arrayWithObjects:@0,nil];
+    if(SAPOfflineAccessLastState()!=0)[topics addObject:@2];
+    if(SAPLyricsBridge())[topics addObject:@3];
+    [topics addObjectsFromArray:@[@4,@5]];
+    return topics;
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return self.topics.count+(self.qualityOffer?1:0);}
+- (NSInteger)topic:(NSInteger)section {return self.topics[section].integerValue;}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    if(self.qualityOffer){if(section==0)return 1;section--;}
+    section=[self topic:section];
+    if(section==0)return 1;   // Offline Backup
+    if(section==3)return 1;
+    if(section==4)return 1;   // Troubleshooting
+    return 2;
+}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
+    if(self.qualityOffer){if(section==0)return nil;section--;}
+    return @[SAPT(@"Download and Offline Backup"),@"",SAPT(@"Export"),SAPT(@"Lyrics"),@"",SAPT(@"About")][[self topic:section]];
+}
+- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if(self.qualityOffer){if(section==0)return nil;section--;}
+    section=[self topic:section];
+    if(section==0) {
+        NSDictionary *startup=self.snapshot[@"jailbreak_bootstrap"];
+        if(startup&&![startup[@"native_patches_ready"]boolValue])return [NSString stringWithFormat:SAPT(@"Pixie could not initialize downloads (%@). Supported Spotify: %@. Detected: %@. Menu and logs remain available."),startup[@"reason"],@SAP_SPOTIFY_VERSION,startup[@"detected_spotify_version"]];
+        // Export has its own footer, so this one does not repeat it.
+        return [NSString stringWithFormat:@"%@\n\n%@",SAPT(@"Downloads stay in Spotify."),SAPT(@"New tracks show up in Offline Backup after Spotify is restarted. The switch is Spotify's own Offline access.")];
+    }
+    if(section==2)return SAPT(@"Export downloaded Spotify audio to external apps or Files from Pixie or Spotify’s Share as file option. Choose a destination in the share sheet. The selected format applies to future exports.");
+    if(section==3)return SAPT(@"Download lyrics for downloaded songs and manage the saved lyrics.");
+    if(section==5) {
+        NSString *version=NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+        return [NSString stringWithFormat:SAPT(@"Spotify %@ · Vitrine-Pixie v1.5"),version.length?version:SAPT(@"unknown version")];
+    }
+    return nil;
+}
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
+    if(self.qualityOffer) {
+        if(index.section==0)return SAPSettingsCell(table,SAPT(@"Download quality is Normal"),SAPT(@"Tap to switch to High in Spotify settings"),@"arrow.up.circle.fill",UIColor.systemGreenColor,YES);
+        index=[NSIndexPath indexPathForRow:index.row inSection:index.section-1];
+    }
+    index=[NSIndexPath indexPathForRow:index.row inSection:[self topic:index.section]];
+    NSString *title,*subtitle=nil,*symbol;UIColor *color;BOOL chevron=NO;
+    if(index.section==0) {
+        NSInteger state=SAPOfflineAccessLastState();
+        UITableViewCell *cell=SAPSettingsCell(table,SAPT(@"Downloads"),[self backupDetail],@"clock.arrow.circlepath",UIColor.systemIndigoColor,NO);
+        UISwitch *toggle=[UISwitch new];toggle.on=state==1;toggle.enabled=state>=0&&!self.changingBackup;toggle.accessibilityLabel=SAPT(@"Downloads");
+        [toggle addTarget:self action:@selector(backupChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+        cell.selectionStyle=state==1?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    if(index.section==2) {
+        if(index.row==1)return SAPSettingsCell(table,SAPT(@"Downloaded tracks"),SAPT(@"Browse Spotify offline music"),@"music.note.list",UIColor.systemGreenColor,YES);
+        UITableViewCell *cell=SAPSettingsCell(table,SAPT(@"Use Ogg format"),nil,@"waveform",UIColor.systemBlueColor,NO);
+        UISwitch *toggle=[UISwitch new];toggle.on=[SAPAudioExportFormat()isEqual:@"ogg"];toggle.accessibilityLabel=SAPT(@"Use Ogg format");
+        [toggle addTarget:self action:@selector(oggFormatChanged:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
+    }else if(index.section==3) {
+        return SAPSettingsCell(table,SAPT(@"Lyrics downloads"),nil,@"arrow.down.circle.fill",UIColor.systemPurpleColor,YES);
+    }else if(index.section==4) {
+        title=SAPT(@"Troubleshooting");subtitle=SAPT(@"Quotas, offline devices and logs");
+        symbol=@"wrench.and.screwdriver.fill";color=UIColor.systemGrayColor;chevron=YES;
+    }else {
+        return SAPSettingsCell(table,index.row==0?@"GitHub":SAPT(@"Telegram channel"),index.row==0?@"Glongq/Vitrine-Pixie":@"@glongqforks",
+            index.row==0?@"pixie.github":@"paperplane.fill",index.row==0?UIColor.whiteColor:UIColor.systemBlueColor,YES);
+    }
+    UITableViewCell *cell=SAPSettingsCell(table,title,subtitle,symbol,color,chevron);
+    return cell;
+}
+- (void)oggFormatChanged:(UISwitch *)toggle {
+    [NSUserDefaults.standardUserDefaults setObject:toggle.on?@"ogg":@"m4a" forKey:@"PixieExportFormat"];
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
+    [table deselectRowAtIndexPath:index animated:YES];
+    if(self.qualityOffer) {
+        if(index.section==0){SAP_TRACE("ui","pixie_menu_selection",0,@{@"title":self.title?:@"",@"item":@"download_quality_offer"});[self qualityOfferTapped];return;}
+        index=[NSIndexPath indexPathForRow:index.row inSection:index.section-1];
+    }
+    index=[NSIndexPath indexPathForRow:index.row inSection:[self topic:index.section]];
+    SAP_TRACE("ui","pixie_menu_selection",0,@{@"title":self.title?:@"",@"section":@(index.section),@"row":@(index.row)});
     if(index.section==2) {
         if(index.row==1){SAPShowOfflineLibrary(self);return;}
         return;
     }
-    if(index.section==3 && index.row==0){[self requestDiagnostics:!SAPDiagnosticsEnabled()];return;}
-    if(index.section==3 && index.row==2){[SAPSettingsActions perform:SAPSettingsSendLog];return;}
-    if(index.section==3 && index.row==3){[SAPSettingsActions perform:SAPSettingsResetJournal];return;}
-    if(index.section==1) {
-        if(self.checkingCompatibility)return;
-        if(index.row==2){[self.navigationController pushViewController:[SAPOfflineDevicesSettings new] animated:YES];return;}
-        if(index.row==1) {
-            self.checkingCompatibility=YES;[self.tableView reloadData];
-            [SAPSettingsActions refreshDownloadCompatibility:^(NSDictionary *result){
-                self.checkingCompatibility=NO;[self refresh];
-                UIAlertController *status=[UIAlertController alertControllerWithTitle:@"Quota and license check" message:SAPDownloadCompatibilityText(result) preferredStyle:UIAlertControllerStyleAlert];
-                [status addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-                [self presentViewController:status animated:YES completion:nil];
-            }];return;
-        }
-        NSDictionary *mode=self.snapshot[@"key_request_mode"];
-        if(![mode[@"restore_zero_supported"]boolValue])return;
-        UIAlertController *choice=[UIAlertController alertControllerWithTitle:@"Restore mode 0?" message:@"The verified selector was observed returning 1. This action only restores mode 0, after a fresh quota and license check. It does not guarantee that downloading will work." preferredStyle:UIAlertControllerStyleAlert];
-        [choice addAction:[UIAlertAction actionWithTitle:@"Restore mode 0" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            self.checkingCompatibility=YES;[self.tableView reloadData];
-            [SAPSettingsActions setKeyRequestMode:0 completion:^(BOOL changed,NSString *reason){
-                self.checkingCompatibility=NO;[self refresh];
-                [self slotMessage:changed?@"Mode 0 restored":@"Mode unchanged" message:reason];
-            }];
-        }]];
-        [choice addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:choice animated:YES completion:nil];return;
+    if(index.section==3){[self.navigationController pushViewController:[SAPLyricsSettings new] animated:YES];return;}
+    if(index.section==4){[self.navigationController pushViewController:[SAPTroubleshootingSettings new] animated:YES];return;}
+    if(index.section==5) {
+        NSURL *url=[NSURL URLWithString:index.row==0?@"https://github.com/Glongq/Vitrine-Pixie":@"https://t.me/glongqforks"];
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];return;
     }
-    if(index.section==3 && index.row==1) {
-        SAPDetailsSettings *page=[SAPDetailsSettings new];
-        [self.navigationController pushViewController:page animated:YES];return;
-    }
-    SAPSettingsAction action;
     if(index.section==0) {
-        const SAPSettingsAction actions[]={SAPSettingsDownload,SAPSettingsDownloadAlbum,SAPSettingsCancelDownload};
-        if(index.row<0||index.row>=3)return;action=actions[index.row];
+        // Spotify's own Offline Backup page is spotify:cached-files; spotify:offline-backup is only its playback context.
+        if(SAPOfflineAccessLastState()==1)[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"spotify:cached-files"] options:@{} completionHandler:nil];
+        return;
     }
-    else return;
-    [SAPSettingsActions perform:action];
-    if(action==SAPSettingsCancelDownload)[self refresh];
 }
 @end
 
@@ -603,17 +963,17 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table {return 1;}
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {return 1;}
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {return SAPL(@"Менеджер загрузок Pixie",@"Pixie Download Manager");}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {return SAPT(@"Pixie Download Manager");}
 - (void)tableView:(UITableView *)table willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
     if([view isKindOfClass:UITableViewHeaderFooterView.class]) {
         UITableViewHeaderFooterView *header=(id)view;
-        header.textLabel.text=SAPL(@"Менеджер загрузок Pixie",@"Pixie Download Manager");
+        header.textLabel.text=SAPT(@"Pixie Download Manager");
         header.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
         header.textLabel.textColor=UIColor.secondaryLabelColor;
     }
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
-    return SAPSettingsCell(table,@"Manage downloads",@"Current track, mode and download status",@"arrow.down.circle.fill",UIColor.systemGreenColor,YES);
+    return SAPSettingsCell(table,SAPT(@"Manage downloads"),SAPT(@"Current track, mode and download status"),@"arrow.down.circle.fill",UIColor.systemGreenColor,YES);
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
     [table deselectRowAtIndexPath:index animated:YES];
@@ -626,11 +986,24 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
 @property(nonatomic,weak) UIScrollView *scroll;
 @property(nonatomic,strong) SAPDownloadsEntry *entry;
 @property(nonatomic,strong) SAPBottomChrome *bottomChrome;
-@property(nonatomic) CGFloat baseBottom,appliedBottom;
+@property(nonatomic) CGFloat baseBottom,appliedBottom,measuredWidth,measuredHeight;
+@property(nonatomic,copy) NSString *measuredCategory;
 @property(nonatomic) BOOL observing,updating;
 - (void)layout;
 @end
 @implementation SAPSettingsAttachment
+// The entry is a non-scrolling table whose height is whatever its rows, section header and footer need. Measure it
+// (once per width and text size) instead of reserving a fixed height: a fixed one left a blank gap and pushed
+// the group too low whenever its row count changed.
+- (CGFloat)entryHeightForWidth:(CGFloat)width {
+    NSString *category=self.scroll.traitCollection.preferredContentSizeCategory;
+    if(self.measuredHeight>0 && fabs(self.measuredWidth-width)<0.5 && [self.measuredCategory isEqual:category])return self.measuredHeight;
+    UITableView *table=self.entry.view;
+    table.frame=CGRectMake(0,0,width,800);[table reloadData];[table layoutIfNeeded];
+    CGFloat height=ceil(table.contentSize.height);
+    if(height<1)return [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]scaledValueForValue:130];
+    self.measuredWidth=width;self.measuredHeight=height;self.measuredCategory=category;return height;
+}
 - (void)dealloc {
     if(_observing && _scroll)[_scroll removeObserver:self forKeyPath:@"contentSize" context:SAPContentSizeContext];
 }
@@ -638,7 +1011,7 @@ static UITableViewCell *SAPPlainSettingsCell(NSString *label,NSString *value) {
     if(self.updating || !self.scroll || !self.host.view.window)return;
     self.updating=YES;
     UIScrollView *scroll=self.scroll;
-    CGFloat height=[[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]scaledValueForValue:232];
+    CGFloat height=[self entryHeightForWidth:scroll.bounds.size.width];
     if(fabs(scroll.contentInset.bottom-self.appliedBottom)>0.5)self.baseBottom=scroll.contentInset.bottom;
     // Eevee ends its SwiftUI List with a separate, empty Spacer section.
     // Start after the final real footer, before that reserved blank space.
@@ -683,6 +1056,8 @@ static UIScrollView *SAPSettingsList(UIView *root,CGFloat width,unsigned depth) 
 }
 static void SAPAttachSettings(UIViewController *host) {
     if(![host.title isEqual:@"EeveeSpotify"])return;
+    // Newer EeveeSpotify lists the download manager as a row of its own; do not add a second entry.
+    if(dlsym(RTLD_DEFAULT,"EeveePixieDownloadsRowProvided"))return;
     SAPSettingsAttachment *attachment=objc_getAssociatedObject(host,SAPAttachmentKey);
     if(attachment){[attachment layout];return;}
     UIScrollView *list=SAPSettingsList(host.view,host.view.bounds.size.width,0);if(!list)return;
@@ -697,13 +1072,16 @@ static void SAPAttachSettings(UIViewController *host) {
 }
 static void SAPSettingsLoaded(id self,SEL selector) {originalSettingsLoad(self,selector);SAPAttachSettings(self);}
 static void SAPSettingsLayout(id self,SEL selector) {originalSettingsLayout(self,selector);SAPAttachSettings(self);}
+__attribute__((visibility("default"))) UIViewController *SAPCreateDownloadsSettings(void) {return [SAPDownloadsSettings new];}
+// The lyrics page, also created directly by the UI fixtures.
+__attribute__((visibility("default"))) UIViewController *SAPCreateLyricsSettings(void) {return [SAPLyricsSettings new];}
 static id SAPVitrinePageInit(id self,SEL selector,NSString *title,NSString *intro,NSArray *sections,NSString *footer) {
     if([title isEqualToString:@"Vitrine"]) {
         id (*pageRow)(NSString *,UIViewController *(^)(void))=dlsym(RTLD_DEFAULT,"SGPageRow");
         id (*withTile)(id,NSString *,UIColor *)=dlsym(RTLD_DEFAULT,"SGWithTile");
         id (*section)(NSString *,NSArray *)=dlsym(RTLD_DEFAULT,"SGSection");
         if(pageRow && withTile && section) {
-            id row=pageRow(SAPL(@"Менеджер загрузок Pixie",@"Pixie Download Manager"),^UIViewController *{return [SAPDownloadsSettings new];});
+            id row=pageRow(SAPT(@"Pixie Download Manager"),^UIViewController *{return [SAPDownloadsSettings new];});
             row=withTile(row,@"arrow.down.circle.fill",UIColor.systemGreenColor);
             id group=section(nil,@[row]);
             if(group){sections=[sections arrayByAddingObject:group];SAP_TRACE("ui","pixie_rows_added_to_vitrine",0,@{@"added_rows":@1,@"root_title":title});}

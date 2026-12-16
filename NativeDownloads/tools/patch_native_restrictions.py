@@ -13,7 +13,7 @@ SETTER = native_address("setter")
 CAVE = native_address("setter_cave")
 ORIGINAL = native_bytes("setter_original")
 UUID = bytes.fromhex(PROFILE["uuid"])
-MINIMUM_TRACKS = 1_000_000
+MINIMUM_TRACKS = 10_000
 # The setter accepts signed int32 seconds even though its stored field is int64.
 MINIMUM_MUSIC_DURATION_SECONDS = (1 << 31) - 1
 
@@ -79,7 +79,35 @@ def layout(data):
     return cursor, first_section, segments, uuid
 
 
+def text_tail_padding(data):
+    """Return unused file-backed __TEXT space after its final declared section."""
+    cursor = 32
+    for _ in range(struct.unpack_from('<I', data, 16)[0]):
+        command, length = struct.unpack_from('<II', data, cursor)
+        if command == 0x19 and data[cursor+8:cursor+24].split(b'\0')[0] == b'__TEXT':
+            fileoff, filesize = struct.unpack_from('<QQ', data, cursor+40)
+            count = struct.unpack_from('<I', data, cursor+64)[0]
+            if length < 72 or 72 + count*80 > length or fileoff + filesize > len(data):
+                raise ValueError('Invalid executable text section table')
+            section_end = fileoff
+            for index in range(count):
+                section = cursor + 72 + index*80
+                size = struct.unpack_from('<Q', data, section+40)[0]
+                offset = struct.unpack_from('<I', data, section+48)[0]
+                if offset:
+                    if offset < fileoff or offset + size > fileoff + filesize:
+                        raise ValueError('Text section exceeds its file-backed segment')
+                    section_end = max(section_end, offset + size)
+            return section_end, fileoff + filesize
+        cursor += length
+    raise ValueError('Executable text segment absent')
+
+
 def patch_at(data, setter, cave, expected):
+    # The trampoline replays this specific instruction, so accepting a new
+    # profile's arbitrary first word would silently change program behavior.
+    if len(expected) < 4 or expected[:4] != bytes.fromhex('e6031eaa'):
+        raise ValueError('Native setter entry cannot be replayed by this trampoline')
     commands_end, first_section, segments, _ = layout(data)
     text = next(s for s in segments if s[0] == b'__TEXT')
     _, vm, _, fileoff, filesize, protection = text
@@ -89,10 +117,13 @@ def patch_at(data, setter, cave, expected):
         return fileoff + address - vm
     stub = trampoline(cave, setter)
     start, target = offset(setter, len(expected)), offset(cave, len(stub))
-    if protection & 5 != 5 or not commands_end <= target or target + len(stub) > first_section:
-        raise ValueError('No executable header padding')
+    tail_start, tail_end = text_tail_padding(data)
+    header_padding = commands_end <= target and target + len(stub) <= first_section
+    tail_padding = tail_start <= target and target + len(stub) <= tail_end
+    if protection & 5 != 5 or not (header_padding or tail_padding):
+        raise ValueError('No executable padding at restriction cave')
     if any(data[target:target+len(stub)]):
-        raise ValueError('Header padding occupied')
+        raise ValueError('Restriction padding occupied')
     if data[start:start+len(expected)] != expected:
         raise ValueError('Native setter bytes differ')
     result = bytearray(data)

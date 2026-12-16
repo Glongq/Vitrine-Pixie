@@ -1,8 +1,14 @@
 #include "Diagnostics.h"
+#import "OfflineBackup.h"
 #import <Foundation/Foundation.h>
+#import "AccountAttributes.h"
 #import "OfflineConfig.h"
 #import "WireProto.h"
 #include <assert.h>
+
+static BOOL profileAdmitted = YES;
+__attribute__((visibility("default"))) bool SAPRuntimeProfileAdmitted(void) { return profileAdmitted; }
+NSData *SAPRewriteOfflineAccountAttributes(NSData *data);
 
 @interface TestTask : NSObject
 @property(nonatomic, strong) NSURLRequest *currentRequest;
@@ -68,12 +74,203 @@ static NSData *attribute(NSData *config, NSString *key, BOOL bootstrap) {
     }
     return nil;
 }
+
+// Frozen predicate from SAPRewriteOfflineAccountAttributes before extraction.
+// The original and extracted parsers both use the same WireProto reader.
+static BOOL previouslyRecognizedAccountAttributes(NSData *data) {
+    NSArray *fields = SAPProtoFields(data);
+    if (!fields.count) return NO;
+    BOOL recognized = NO;
+    for (NSDictionary *field in fields) {
+        if ([field[@"number"] unsignedIntValue] != 1) continue;
+        if ([field[@"wire"] unsignedIntValue] != 2) return NO;
+        NSArray *entry = SAPProtoFields(field[@"value"]);
+        if (!entry) return NO;
+        unsigned keys = 0, values = 0;
+        for (NSDictionary *part in entry) {
+            unsigned number = [part[@"number"] unsignedIntValue];
+            if (number != 1 && number != 2) continue;
+            if ([part[@"wire"] unsignedIntValue] != 2) return NO;
+            if (number == 1) keys++; else values++;
+        }
+        NSString *key = SAPProtoString(entry, 1);
+        NSArray *attribute = SAPProtoFields(SAPProtoData(entry, 2));
+        if (keys != 1 || values != 1 || !key.length || !attribute) return NO;
+        unsigned typed = 0;
+        for (NSDictionary *part in attribute) {
+            unsigned number = [part[@"number"] unsignedIntValue], wire = [part[@"wire"] unsignedIntValue];
+            if (number < 2 || number > 4) continue;
+            if (++typed > 1) return NO;
+            if (number == 4) {
+                if (wire != 2 || ![[NSString alloc] initWithData:part[@"value"] encoding:NSUTF8StringEncoding]) return NO;
+            } else if (wire != 0 || (number == 2 && [part[@"value"] unsignedLongLongValue] > 1)) return NO;
+        }
+        if (!typed) return NO;
+        recognized = YES;
+    }
+    return recognized;
+}
+
+static BOOL compareAccountAttributes(NSData *data) {
+    BOOL recognized = previouslyRecognizedAccountAttributes(data);
+    assert((SAPDecodeAccountAttributes(data) != nil) == recognized);
+
+    profileAdmitted = YES;
+    NSData *result = SAPRewriteOfflineAccountAttributes(data);
+    if (recognized) {
+        // The pre-extraction standalone path used the same attribute writer as
+        // Customize. The latter still accepts the attributes under [1][3].
+        NSData *customize = SAPProtoBytes(1, SAPProtoBytes(3, data));
+        NSData *expected = attributes(SAPRewriteOfflineConfig(customize, NO), NO);
+        assert([result isEqualToData:expected]);
+    } else {
+        assert(result == data);
+    }
+
+    profileAdmitted = NO;
+    assert(SAPRewriteOfflineAccountAttributes(data) == data);
+    profileAdmitted = YES;
+    return recognized;
+}
+
+static NSData *textField(unsigned number, NSString *value) {
+    return SAPProtoBytes(number, [value dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+static NSData *fixedField(unsigned number, unsigned wire) {
+    // The fixture only generates one-byte tags for these fixed-width fields.
+    assert(number < 16 && (wire == 1 || wire == 5));
+    uint8_t bytes[9] = {(number << 3) | wire};
+    return [NSData dataWithBytes:bytes length:wire == 1 ? 9 : 5];
+}
+
+static void testAccountAttributes(void) {
+    NSData *empty = NSData.data;
+    NSData *invalidUTF8 = [NSData dataWithBytes:(uint8_t[]){0xC0, 0xAF} length:2];
+    NSData *truncated = [NSData dataWithBytes:(uint8_t[]){0x0A, 0x02, 0x01} length:3];
+    NSData *unterminated = [NSData dataWithBytes:(uint8_t[]){0x18, 0x80} length:2];
+    NSData *overflow = [NSData dataWithBytes:(uint8_t[]){
+        0x18, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02} length:11];
+    NSData *group = [NSData dataWithBytes:(uint8_t[]){0x3B, 0x3C} length:2];
+    NSData *zeroTag = [NSData dataWithBytes:(uint8_t[]){0x00} length:1];
+    NSArray *malformed = @[truncated, unterminated, overflow, group, zeroTag];
+
+    NSData *key = textField(1, @"offline");
+    NSData *unrelatedKey = textField(1, @"猫");
+    NSData *boolField = SAPProtoInteger(2, 0);
+    NSData *intField = SAPProtoInteger(3, UINT64_MAX);
+    NSData *stringField = textField(4, @"値");
+    NSData *valid = entry(@"offline", boolField);
+    NSData *unknownTop = fixedField(7, 1);
+    NSData *unknownEntry = SAPProtoBytes(6, invalidUTF8);
+    NSData *unknownValue = fixedField(5, 5);
+    NSArray *keys = @[empty, key, unrelatedKey, textField(1, @""), SAPProtoBytes(1, invalidUTF8),
+        SAPProtoInteger(1, 1), fixedField(1, 1), fixedField(1, 5), join(key, key), join(key, unrelatedKey)];
+    NSMutableArray *values = [@[empty, boolField, SAPProtoInteger(2, 1), SAPProtoInteger(2, 2),
+        SAPProtoInteger(2, UINT64_MAX), intField, stringField, textField(4, @""),
+        SAPProtoBytes(4, invalidUTF8), SAPProtoInteger(4, 0), unknownValue,
+        join(boolField, boolField), join(boolField, intField), join(intField, stringField),
+        join(stringField, stringField), join(unknownValue, stringField)] mutableCopy];
+    for (unsigned number = 2; number <= 4; number++) {
+        [values addObject:fixedField(number, 1)];
+        [values addObject:fixedField(number, 5)];
+    }
+    [values addObjectsFromArray:@[SAPProtoBytes(2, empty), SAPProtoBytes(3, empty)]];
+    [values addObjectsFromArray:malformed];
+
+    NSUInteger cases = 0, recognized = 0;
+    for (NSData *keyFields in keys) {
+        for (NSData *valueFields in values) {
+            @autoreleasepool {
+                NSData *wrappedValue = SAPProtoBytes(2, valueFields);
+                NSArray *entries = @[
+                    join(keyFields, wrappedValue),
+                    join(wrappedValue, join(unknownEntry, keyFields)),
+                    join(wrappedValue, join(keyFields, wrappedValue))
+                ];
+                for (NSData *fields in entries) {
+                    NSData *candidate = SAPProtoBytes(1, fields);
+                    for (NSData *body in @[candidate, join(valid, candidate), join(candidate, valid),
+                                           join(unknownTop, candidate)]) {
+                        recognized += compareAccountAttributes(body);
+                        cases++;
+                    }
+                }
+            }
+        }
+    }
+
+    NSArray *badShapes = @[empty, unknownTop, SAPProtoInteger(1, 0), fixedField(1, 1), fixedField(1, 5),
+        SAPProtoBytes(1, empty), SAPProtoBytes(1, key), SAPProtoBytes(1, SAPProtoBytes(2, boolField)),
+        SAPProtoBytes(1, join(key, SAPProtoInteger(2, 0))),
+        SAPProtoBytes(1, join(key, fixedField(2, 1))),
+        SAPProtoBytes(1, join(key, fixedField(2, 5)))];
+    for (NSData *body in badShapes) assert(!compareAccountAttributes(body));
+    for (NSData *bad in malformed) {
+        assert(!compareAccountAttributes(bad));
+        assert(!compareAccountAttributes(join(valid, bad)));
+        assert(!compareAccountAttributes(join(valid, SAPProtoBytes(1, bad))));
+    }
+    assert(!compareAccountAttributes(nil));
+    assert(!compareAccountAttributes((NSData *)(id)@"not bytes"));
+
+    // A golden result also checks bytes independently of Customize's writer.
+    // Duplicate map keys stay in order, with their individual value types.
+    NSData *first = SAPProtoBytes(1, join(key, join(unknownEntry, SAPProtoBytes(2, join(boolField, unknownValue)))));
+    NSData *second = entry(@"offline", textField(4, @"0"));
+    NSData *body = join(join(first, unknownTop), second);
+    NSData *firstExpected = SAPProtoBytes(1, join(key, join(unknownEntry, SAPProtoBytes(2, join(unknownValue, SAPProtoInteger(2, 1))))));
+    NSData *expected = join(join(firstExpected, unknownTop), entry(@"offline", textField(4, @"1")));
+    NSData *missingFlags = entry(@"can-use-offline", SAPProtoInteger(2, 1));
+    missingFlags = join(missingFlags, entry(@"max-offline-downloads-per-device", SAPProtoInteger(3, 10000)));
+    missingFlags = join(missingFlags, entry(@"max-offline-tracks", SAPProtoInteger(3, 10000)));
+    assert(compareAccountAttributes(body));
+#if SAP_OFFLINE_BACKUP_PATCHED
+    // Offline Backup: a string attribute, added when missing and replacing the server's DISABLED.
+    missingFlags = join(missingFlags, entry(@"offline-backup", textField(4, @"ENABLED")));
+    NSData *disabled = entry(@"offline-backup", textField(4, @"DISABLED"));
+    NSData *backupExpected = join(entry(@"offline-backup", textField(4, @"ENABLED")),
+        join(entry(@"can-use-offline", SAPProtoInteger(2, 1)), join(entry(@"max-offline-downloads-per-device", SAPProtoInteger(3, 10000)),
+        join(entry(@"max-offline-tracks", SAPProtoInteger(3, 10000)), entry(@"offline", SAPProtoInteger(2, 1))))));
+    assert([SAPRewriteOfflineAccountAttributes(disabled) isEqualToData:backupExpected]);
+    assert(SAPOfflineBackupPatched());
+    assert([SAPOfflineBackupValueForVersion(@"9.2.4") isEqualToString:@"ENABLED"]);
+    assert([SAPOfflineBackupValueForVersion(@"9.2.6") isEqualToString:@"UNRESTRICTED"]);
+    assert([SAPOfflineBackupValueForVersion(@"9.2.10") isEqualToString:@"UNRESTRICTED"]);
+    assert([SAPOfflineBackupValueForVersion(@"9.3") isEqualToString:@"UNRESTRICTED"]);
+#else
+    assert(!SAPOfflineBackupValueForVersion(@"9.2.6"));
+    assert(!SAPOfflineBackupPatched());
+#endif
+    assert([SAPRewriteOfflineAccountAttributes(body) isEqualToData:join(expected, missingFlags)]);
+
+    // A one-byte tag and four-byte length encode this unknown field. Use
+    // golden bytes here, since adding a Customize envelope exceeds the cap.
+    NSUInteger limit = 4 * 1024 * 1024;
+    NSUInteger payloadSize = limit - valid.length - 5;
+    NSData *padding = SAPProtoBytes(7, [NSMutableData dataWithLength:payloadSize]);
+    NSData *atLimit = join(valid, padding);
+    NSData *overLimit = join(valid, SAPProtoBytes(7, [NSMutableData dataWithLength:payloadSize + 1]));
+    assert(atLimit.length == limit);
+    assert(previouslyRecognizedAccountAttributes(atLimit) && SAPDecodeAccountAttributes(atLimit));
+    NSData *atLimitExpected = join(join(entry(@"offline", SAPProtoInteger(2, 1)), padding), missingFlags);
+    assert([SAPRewriteOfflineAccountAttributes(atLimit) isEqualToData:atLimitExpected]);
+    profileAdmitted = NO;
+    assert(SAPRewriteOfflineAccountAttributes(atLimit) == atLimit);
+    profileAdmitted = YES;
+    assert(overLimit.length == limit + 1 && !compareAccountAttributes(overLimit));
+    assert(recognized > 0 && recognized < cases);
+    printf("PASS: account-attributes differential matrix (%lu cases, %lu recognized), malformed wire data, admission, golden bytes and body-size bounds\n",
+           (unsigned long)cases, (unsigned long)recognized);
+}
+
 static TestTask *task(NSString *path, NSInteger status) {
     TestTask *task = [TestTask new]; NSURL *url = [NSURL URLWithString:path];
     task.currentRequest = [NSURLRequest requestWithURL:url]; task.originalRequest = task.currentRequest;
     task.response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/2" headerFields:@{}]; return task;
 }
 int main(void) { @autoreleasepool {
+    testAccountAttributes();
     SAPDiagnosticsSetEnabled(true);
 
     NSData *unknown = SAPProtoInteger(98, 123456);
@@ -81,6 +278,13 @@ int main(void) { @autoreleasepool {
     attrs = join(attrs, entry(@"offline", join(SAPProtoInteger(2, 0), unknown)));
     attrs = join(attrs, entry(@"can-use-offline", SAPProtoBytes(4, [@"0" dataUsingEncoding:NSUTF8StringEncoding])));
     attrs = join(attrs, entry(@"max-offline-tracks", SAPProtoInteger(3, 10)));
+    NSData *account = SAPRewriteOfflineAccountAttributes(attrs);
+    assert(![account isEqual:attrs]);
+    profileAdmitted = NO;
+    assert([SAPRewriteOfflineAccountAttributes(attrs) isEqual:attrs]);
+    profileAdmitted = YES;
+    NSData *ambiguous = entry(@"offline", join(SAPProtoInteger(2, 0), SAPProtoInteger(3, 1)));
+    assert([SAPRewriteOfflineAccountAttributes(ambiguous) isEqual:ambiguous]);
     NSData *customize = SAPProtoBytes(1, join(SAPProtoBytes(3, attrs), unknown));
     NSData *bootstrap = SAPProtoBytes(2, SAPProtoBytes(1, SAPProtoBytes(1, customize)));
     NSString *suite = [@"SpotifyAudioProbe.ConfigTest." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -98,8 +302,8 @@ int main(void) { @autoreleasepool {
         assert(![result isEqual:original]);
         assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"offline", boot)), 2, 0) == 1);
         assert([SAPProtoString(SAPProtoFields(attribute(result, @"can-use-offline", boot)), 4) isEqual:@"1"]);
-        assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"max-offline-tracks", boot)), 3, 0) == 1000000);
-        assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"max-offline-downloads-per-device", boot)), 3, 0) == 1000000);
+        assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"max-offline-tracks", boot)), 3, 0) == 10000);
+        assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"max-offline-downloads-per-device", boot)), 3, 0) == 10000);
         assert([attribute(result, @"type", boot) isEqual:attribute(original, @"type", boot)]);
         assert(SAPProtoNumber(SAPProtoFields(attribute(result, @"offline", boot)), 98, 0) == 123456);
         assert([SAPRewriteOfflineConfig(result, boot) isEqual:result]);

@@ -266,9 +266,9 @@ static BOOL SAPShareCellMatches(UIView *cell,SAPNativeShareIntent action){
         NSData *data=self.preparedData;NSString *type=self.dataType;
         NSItemProvider *provider=[NSItemProvider new];provider.suggestedName=self.filename;
         [provider registerDataRepresentationForTypeIdentifier:type visibility:NSItemProviderRepresentationVisibilityAll loadHandler:^NSProgress *(void (^done)(NSData *,NSError *)){done(data,nil);return nil;}];
-        
+
         [UIPasteboard.generalPasteboard setItemProviders:@[provider] localOnly:NO expirationDate:nil];
-        
+
         SAPNativeShareTrace(@"payload",type);[self show:@"Audio file copied."];return;
     }
     if(!presenter || !presenter.viewIfLoaded.window || presenter.presentedViewController){[self show:@"Reopen the share menu and try again."];return;}
@@ -309,7 +309,12 @@ static SAPNativeShareState *SAPNativeShareBind(UIViewController *controller){
     state.row=[[UIStackView alloc]initWithArrangedSubviews:@[heading,progress]];state.row.axis=UILayoutConstraintAxisVertical;state.row.spacing=8;state.row.layoutMarginsRelativeArrangement=YES;state.row.layoutMargins=UIEdgeInsetsMake(12,16,12,16);
     [state.stack addArrangedSubview:state.row];objc_setAssociatedObject(controller,&SAPNativeShareStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak SAPNativeShareState *weak=state;
-    state.defaultsObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:NSUserDefaults.standardUserDefaults queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){SAPNativeShareState *s=weak;if(s&&!s.suspended&&s.lastPreference!=[NSUserDefaults.standardUserDefaults boolForKey:SAPNativeSharePreference])[s apply];}];
+    state.defaultsObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:NSUserDefaults.standardUserDefaults queue:nil usingBlock:^(NSNotification *n){
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SAPNativeShareState *s=weak;
+            if(s&&!s.suspended&&s.lastPreference!=[NSUserDefaults.standardUserDefaults boolForKey:SAPNativeSharePreference])[s apply];
+        });
+    }];
     [state apply];return state;
 }
 static void SAPNativeShareReplace(Class cls,SEL selector,IMP replacement){Method m=class_getInstanceMethod(cls,selector);if(!m)return;if(!class_addMethod(cls,selector,replacement,method_getTypeEncoding(m)))class_replaceMethod(cls,selector,replacement,method_getTypeEncoding(m));}

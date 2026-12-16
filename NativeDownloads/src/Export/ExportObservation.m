@@ -1,3 +1,4 @@
+#include "TargetProfile.h"
 #import "ExportObservation.h"
 #import "ExportRegisterFrame.h"
 #import "ExportObservationV2Patch.h"
@@ -13,6 +14,7 @@ extern void SAPObserveAesBlock(const uint64_t *,uintptr_t);
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <mach-o/loader.h>
+#import <mach-o/dyld.h>
 #import <os/lock.h>
 #include <stdatomic.h>
 static atomic_uintptr_t verifiedImage;
@@ -20,7 +22,7 @@ static atomic_uint_fast64_t cacheBoundaries,streamBoundaries,blobBoundaries,reco
 static BOOL readBytes(uintptr_t p,void *out,size_t size){vm_size_t copied=0;return p&&vm_read_overwrite(mach_task_self(),p,size,(vm_address_t)out,&copied)==KERN_SUCCESS&&copied==size;}
 static BOOL supported(uintptr_t image) {
     if(image&&image==atomic_load(&verifiedImage))return YES;
-    static const uint8_t uuid[]={0xfb,0xce,0x22,0xc1,0x7e,0x1b,0x3e,0x0d,0x9b,0xe8,0x66,0xff,0x92,0x91,0x94,0x3e};
+    static const uint8_t uuid[]=SAP_SPOTIFY_UUID_BYTES;
     struct mach_header_64 h;if(!readBytes(image,&h,sizeof(h))||h.magic!=MH_MAGIC_64||h.ncmds>1024||h.sizeofcmds>1048576)return NO;
     uintptr_t cursor=image+sizeof(h),end=cursor+h.sizeofcmds;
     for(unsigned i=0;i<h.ncmds;i++){struct load_command c;if(cursor>end||end-cursor<sizeof(c)||!readBytes(cursor,&c,sizeof(c))||c.cmdsize<sizeof(c)||c.cmdsize>end-cursor)return NO;
@@ -56,6 +58,23 @@ __attribute__((visibility("default"))) void SAPObserveExportBoundary(unsigned ki
 }
 static BOOL installed(uintptr_t base,uintptr_t offset,const uint8_t *head,size_t headSize,uintptr_t cave,const uint8_t *code,size_t codeSize) {
     uint8_t bytes[512];return base&&headSize<=sizeof(bytes)&&codeSize<=sizeof(bytes)&&readBytes(base+offset,bytes,headSize)&&!memcmp(bytes,head,headSize)&&readBytes(base+cave,bytes,codeSize)&&!memcmp(bytes,code,codeSize);
+}
+BOOL SAPExportAvailable(void) {
+    static atomic_int known;   // 0 not checked, 1 available, 2 unavailable
+    int state=atomic_load(&known);
+    if(state)return state==1;
+    BOOL available=NO;
+    // The executable is recognised by the profile's UUID, not its file name (LiveContainer and other hosts
+    // may load it under another path). Read-only: the UUID, then the cache-key observation point and its trampoline.
+    for(uint32_t i=0;i<_dyld_image_count();i++) {
+        uintptr_t base=(uintptr_t)_dyld_get_image_header(i);
+        if(!supported(base))continue;
+        available=installed(base,SAPExportV2CacheKeyOffset,SAPExportV2CacheKeyHead,sizeof(SAPExportV2CacheKeyHead),
+            SAPExportV2CacheKeyCaveOffset,SAPExportV2CacheKeyCode,sizeof(SAPExportV2CacheKeyCode));
+        break;
+    }
+    atomic_store(&known,available?1:2);
+    return available;
 }
 NSDictionary *SAPExportObservationReport(void) {
     uintptr_t base=atomic_load(&verifiedImage);

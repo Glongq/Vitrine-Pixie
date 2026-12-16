@@ -1,4 +1,5 @@
 #import "SpotifyTransport.h"
+#import "OfflineBackup.h"
 #import "TrackJournal.h"
 #import "WireProto.h"
 #import "PlayerTrace.h"
@@ -33,6 +34,9 @@ void SAPCallOfflineCommandOnceWithDisposition(NSString *method,NSData *payload,
 }
 void SAPCallOfflineCommandOnce(NSString *method,NSData *payload,void (^completion)(NSData *,NSString *)) {
     SAPCallOfflineCommandOnceWithDisposition(method,payload,^(NSData *data,NSString *error,SAPCommandInvocationDisposition disposition){if(completion)completion(data,error);});
+}
+void SAPAddOfflineBackupToLibraryOnce(void (^completion)(NSData *,NSString *)) {
+    callExplicitServiceOnce(@"spotify.offline_playable_cache_esperanto.proto.OfflinePlayableCache",@"SetAddedToYourLibrary",SAPProtoInteger(1,1),completion);
 }
 void SAPCallPlaylistModificationOnce(BOOL rootlist,NSData *payload,void (^completion)(NSData *,NSString *)) {
     NSArray *outer=SAPProtoFields(payload),*request=SAPProtoFields(SAPProtoData(outer,2));

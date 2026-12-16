@@ -129,4 +129,3 @@ SAPReleaseItemObservation *SAPObserveReleaseItems(NSArray *releases,void (^compl
 dispatch_block_t SAPObservePlaylistReleaseItems(NSArray *releases,void (^completion)(NSDictionary *)){
     SAPReleaseItemObservation *observer=SAPObserveReleaseItems(releases,completion);return ^{[observer invalidate];SAPPlaylistReconcileItemObservers();};
 }
-

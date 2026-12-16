@@ -5,6 +5,7 @@ are required. Current Pixie/Vitrine patches are not restored or replaced.
 """
 import struct
 import patch_export15 as export
+from patch_native_trace import text_tail_padding
 
 
 def patch(data):
@@ -19,13 +20,16 @@ def patch(data):
     for at,expected in [(export.GUARD_OFFSET,export.GUARD),(export.CALLER_OFFSET,export.CALLER)]:
         start=offset(export.BASE+at,len(expected))
         if data[start:start+len(expected)]!=expected:raise ValueError('Native media-unsealing guard differs')
+    tail_start,tail_end=text_tail_padding(data)
     out=bytearray(data);changes=[]
     for old in export.POINTS:
         name,entry,cave,original,kind=export.new_point(old)
         code=export.trampoline(old)
         start,dest=offset(entry,len(original)),offset(cave,len(code))
         if data[start:start+len(original)]!=original:raise ValueError(f'Original {name} instructions differ')
-        if protection&5!=5 or dest<end or dest+len(code)>first or any(data[dest:dest+len(code)]):
+        header_padding=end<=dest and dest+len(code)<=first
+        tail_padding=tail_start<=dest and dest+len(code)<=tail_end
+        if protection&5!=5 or not (header_padding or tail_padding) or any(out[dest:dest+len(code)]):
             raise ValueError(f'{name} export cave unavailable')
         out[dest:dest+len(code)]=code
         out[start:start+len(original)]=struct.pack('<I',legacy.branch(entry,cave))+original[4:]
