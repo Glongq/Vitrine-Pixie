@@ -1,5 +1,5 @@
 diff --git a/docs/pixie.md b/docs/pixie.md
-index 15cb1a9..62ed1a7 100644
+index 15cb1a9..c6812bf 100644
 --- a/docs/pixie.md
 +++ b/docs/pixie.md
 @@ -13,10 +13,12 @@ repository root. Mod Settings and the native and redesigned looks are described
@@ -89,8 +89,8 @@ index 15cb1a9..62ed1a7 100644
 +  again with the new ones; the old lines stay until new ones are saved, and stay for good where the new sources
 +  have none. A refresh cut short goes on at the next launch (`spotifyglass.pixieOfflineLyricsRefresh`).
 +- Offline, Spotify reads a downloaded song's lyrics from the table and sends no request, so the player's lines (and
-+  the redesigned player's lyrics button) would never come. `KaraokeSource.x` asks for the playing track's lines on
-+  each track change, and when no source answers it reads back the lines saved for that song
++  the redesigned player's lyrics button) would never come. In a build with offline lyrics (`SGPixieOfflineLyricsOn`),
++  `KaraokeSource.x` asks for the playing track's lines on each track change, and when no source answers it reads back the lines saved for that song
 +  (`SGPixieSavedLines`).
  - `tweak/Sources/Shared/Pixie/OfflineLyricsStore.swift` writes the row. It encodes the row with the Swift types
    Spotify itself uses for these rows, looked up in the app at run time, so the bytes match what Spotify reads, and
@@ -148,7 +148,7 @@ index dd39f54..fba5160 100755
      rm -f "$PIXIE_OUT" "$OUT" "$PIXIE_PROFILE"
      echo "Pixie could not be applied; no IPA was written" >&2
 diff --git a/tweak/Sources/Shared/Lyrics/KaraokeSource.x b/tweak/Sources/Shared/Lyrics/KaraokeSource.x
-index 84a7667..5915829 100644
+index 84a7667..dcc9a89 100644
 --- a/tweak/Sources/Shared/Lyrics/KaraokeSource.x
 +++ b/tweak/Sources/Shared/Lyrics/KaraokeSource.x
 @@ -386,6 +386,18 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
@@ -170,7 +170,7 @@ index 84a7667..5915829 100644
          [sg_asking removeObject:trackID];
          [sg_requested removeObject:trackID];
          // Spotify is asked next, so the look goes on; with nothing to ask it with, it is over.
-@@ -543,7 +555,13 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
+@@ -543,7 +555,14 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
      BOOL local = SGLocalFileIs(trackID);
      if (local) dispatch_async(dispatch_get_main_queue(), ^{ SGKaraokeRequestLyrics(trackID); });
      if (!sg_ownSources) return;
@@ -179,17 +179,18 @@ index 84a7667..5915829 100644
 +        SGLyricsPrefetch(trackID);
 +        // Spotify asks for lyrics only online: offline it reads a downloaded song's from its own table and sends
 +        // nothing for LyricsHook to answer, so the lines (and the lyrics button) never came. The track playing is
-+        // asked for here, as when the app comes back (askForPlaying); it joins the walk just begun.
-+        dispatch_async(dispatch_get_main_queue(), ^{ askForPlaying(); });
++        // asked for here, as when the app comes back (askForPlaying); it joins the walk just begun. Only with Pixie's
++        // offline lyrics: without them there are no saved lines to show, and nothing changes.
++        if (SGPixieOfflineLyricsOn()) dispatch_async(dispatch_get_main_queue(), ^{ askForPlaying(); });
 +    }
      SPTPlayerTrack *next = upNextIn(state);
      NSString *nextID = idOf(next);
      if (!nextID || [nextID isEqualToString:trackID]) return;
 diff --git a/tweak/Sources/Shared/Lyrics/Lyrics.h b/tweak/Sources/Shared/Lyrics/Lyrics.h
-index 3070162..effd54b 100644
+index 3070162..3428cf2 100644
 --- a/tweak/Sources/Shared/Lyrics/Lyrics.h
 +++ b/tweak/Sources/Shared/Lyrics/Lyrics.h
-@@ -158,6 +158,10 @@ NSArray<SGKaraokeLine *> *SGKaraokeInTimeOrder(NSArray<SGKaraokeLine *> *lines);
+@@ -158,6 +158,12 @@ NSArray<SGKaraokeLine *> *SGKaraokeInTimeOrder(NSArray<SGKaraokeLine *> *lines);
  
  NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID);   // nil until the lyrics came
  void SGKaraokeKeepLines(NSString *trackID, NSArray<SGKaraokeLine *> *lines);
@@ -197,11 +198,13 @@ index 3070162..effd54b 100644
 +// (offline). YES when it looks, and then `done` comes on the main queue, with nil lines for none; NO at once, and
 +// `done` never comes, in a build without Pixie's offline lyrics.
 +BOOL SGPixieSavedLines(NSString *trackID, void (^done)(NSArray<SGKaraokeLine *> *lines, NSString *provider));
++// Whether this build has Pixie's offline lyrics (Pixie in the IPA, its lyrics patch applied). Any thread.
++BOOL SGPixieOfflineLyricsOn(void);
  // Posted on the main queue, object the track's id as SGKaraokePlayingTrack names it, when lines are kept
  // for it, and when a look for its lyrics (SGKaraokeLooking) ends with none, so a reader waiting on one
  // learns the look is over.
 diff --git a/tweak/Sources/Shared/Pixie/OfflineLyrics.x b/tweak/Sources/Shared/Pixie/OfflineLyrics.x
-index 13743f4..39d3d4c 100644
+index 13743f4..ef7e810 100644
 --- a/tweak/Sources/Shared/Pixie/OfflineLyrics.x
 +++ b/tweak/Sources/Shared/Pixie/OfflineLyrics.x
 @@ -3,20 +3,34 @@
@@ -240,10 +243,13 @@ index 13743f4..39d3d4c 100644
  static SGPixieMetadata sg_metadata;
  static BOOL patched(void) {
      static BOOL patched;
-@@ -28,11 +42,141 @@ static BOOL patched(void) {
+@@ -28,11 +42,144 @@ static BOOL patched(void) {
      });
      return patched;
  }
++BOOL SGPixieOfflineLyricsOn(void) {
++    return patched();
++}
 +// The player's lines for a song with saved lyrics when the sources answered nothing (offline): read back from our own
 +// row and made into lines as a source's page lines are (♪ and an empty line are breaks; untimed text stays untimed).
 +BOOL SGPixieSavedLines(NSString *trackID, void (^done)(NSArray<SGKaraokeLine *> *lines, NSString *provider)) {
@@ -382,7 +388,7 @@ index 13743f4..39d3d4c 100644
  
  static NSArray<NSString *> *trackIDs(NSArray *uris) {
      NSMutableArray *ids = [NSMutableArray array];
-@@ -41,6 +185,15 @@ static NSArray<NSString *> *trackIDs(NSArray *uris) {
+@@ -41,6 +188,15 @@ static NSArray<NSString *> *trackIDs(NSArray *uris) {
      return ids;
  }
  
@@ -398,7 +404,7 @@ index 13743f4..39d3d4c 100644
  // One track at a time, so a playlist does not ask every source for every song at once.
  static void askNext(void) {
      if (sg_asking || !sg_pending.count) return;
-@@ -48,7 +201,14 @@ static void askNext(void) {
+@@ -48,7 +204,14 @@ static void askNext(void) {
      [sg_pending removeObjectAtIndex:0];
      sg_asking = trackID;
      sg_askingRemoved = NO;
@@ -413,7 +419,7 @@ index 13743f4..39d3d4c 100644
          sg_asking = nil;
          askNext();
      };
-@@ -58,6 +218,7 @@ static void askNext(void) {
+@@ -58,6 +221,7 @@ static void askNext(void) {
          SGLyricsFetch(trackID, ^(SGLyricsResult *result) {
              if (!result.texts.count || sg_askingRemoved) {
                  if (!sg_askingRemoved) SGLog(@"offline lyrics: no lyrics for %@", trackID);
@@ -421,7 +427,7 @@ index 13743f4..39d3d4c 100644
                  next();
                  return;
              }
-@@ -65,21 +226,143 @@ static void askNext(void) {
+@@ -65,21 +229,143 @@ static void askNext(void) {
                                provider:result.provider ?: @"Vitrine" done:^(NSString *error) {
                  if (error) SGLog(@"offline lyrics: %@ not saved: %@", trackID, error);
                  else SGLog(@"offline lyrics: %@ saved, %lu lines from %@", trackID, (unsigned long)result.texts.count, result.provider);
@@ -569,7 +575,7 @@ index 13743f4..39d3d4c 100644
          [sg_pending addObjectsFromArray:trackIDs(note.userInfo[@"tracks"])];
          askNext();
      }];
-@@ -90,9 +373,39 @@ static void askNext(void) {
+@@ -90,9 +376,39 @@ static void askNext(void) {
          NSArray<NSString *> *ids = all ? nil : trackIDs(note.userInfo[@"tracks"]);
          if (all) [sg_pending removeAllObjects];
          else [sg_pending removeObjectsInArray:ids];
