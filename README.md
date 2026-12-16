@@ -50,7 +50,6 @@ Download the IPA from **[@glongqforks](https://t.me/glongqforks)** on Telegram. 
 
 ## How to install
 
-1. **Delete the previous version first.** A clean install is required for everything to work properly.
 2. Install the IPA with your usual tool: LiveContainer, SideStore, AltStore or your own signer.
 3. Open Spotify, then **Mod Settings → Pixie Download Manager** to download music and manage it.
 
