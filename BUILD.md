@@ -98,7 +98,6 @@ A passing build and tests do not prove the result works on a phone; only running
 
 - Do not edit generated headers (`src/Generated/…`) by hand.
 - Do not edit a `targets/*.json` and expect new addresses to be found; they have to be checked again.
-- Do not bundle a certificate or account data with an IPA.
 
 Older builds (Vitrine beta 16 / Spotify 9.1.90 / Pixie 1.3 and 1.4) are in Git history and in
 [BUILD-pixie-v1.3.md](BUILD-pixie-v1.3.md).
