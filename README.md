@@ -73,7 +73,7 @@ Full commands are in **[BUILD.md](BUILD.md)**. In short, the source is Vitrine *
 
 ## Verification and compatibility
 
-On 2026-12-16 the Pixie 1.5 build of Vitrine 1.0.0-beta.22 was run on an iPhone 15 Pro Max (LiveContainer) with Spotify 9.2.4 and 9.2.8: downloads, offline playback, offline lyrics and an offline launch worked. On 9.2.8 Offline Backup hangs (see Known issues). Vitrine's Liquid Glass redesign requires iOS 26 or later. Long-term offline licence renewal has not been verified.
+Vitrine's Liquid Glass redesign requires iOS 26 or later. Long-term offline licence renewal has not been verified.
 
 The Pixie integration is described in Vitrine's own [docs/pixie.md](https://github.com/My-Name-Is-Jeff/vitrine/blob/main/docs/pixie.md); the patch updates it for Pixie 1.5. See [CHANGELOG.md](CHANGELOG.md) for source updates.
 
