@@ -110,4 +110,3 @@ dispatch_block_t SAPFetchPlaylistContents(NSString *uri,void (^completion)(NSDic
     }
     return SAPPlaylistReadList(uri,^(id value,NSString *error){completion([value isKindOfClass:NSDictionary.class]?value:nil,error);});
 }
-

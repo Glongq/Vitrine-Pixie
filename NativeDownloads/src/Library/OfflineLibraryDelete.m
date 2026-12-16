@@ -1,5 +1,6 @@
 #import "OfflineLibraryDelete.h"
 #import "TrackDownload.h"
+#import "OfflineLyrics.h"
 #import "SpotifyTransport.h"
 #import "WireProto.h"
 #import "PlaylistDownloads.h"
@@ -12,7 +13,6 @@
 
 NSString *const SAPOfflineLibraryDeleteBusyError=@"Download in progress";
 static NSString *const Offline=@"spotify.offline_esperanto.proto.Offline";
-static NSString *const Library=@"spotify.your_library_esperanto.proto.YourLibraryService";
 static NSData *str(unsigned n,NSString *s){return SAPProtoBytes(n,[s dataUsingEncoding:NSUTF8StringEncoding]);}
 static BOOL valid(id value,NSString *kind){if(![value isKindOfClass:NSString.class])return NO;NSString *prefix=[NSString stringWithFormat:@"spotify:%@:",kind];NSString *s=value;
  if(![s hasPrefix:prefix]||s.length!=prefix.length+22)return NO;
@@ -26,13 +26,6 @@ static NSArray *messages(NSArray *fields,unsigned n){if(!fields)return nil;NSMut
 static NSDictionary *parseItems(NSData *data,NSArray *wanted){NSArray *fields=SAPProtoFields(data),*items=messages(fields,1);if(!items)return nil;
  NSSet *scope=[NSSet setWithArray:wanted];NSMutableDictionary *out=NSMutableDictionary.dictionary;
  for(NSArray *f in items){NSString *u=string(f,1);NSNumber *s=num(f,2,@0);if(!u||![scope containsObject:u]||out[u]||!s||s.unsignedLongLongValue>7)return nil;out[u]=s;}
- return out.count==wanted.count?out:nil;}
-static NSDictionary *parseSaved(NSData *data,NSArray *wanted){NSArray *f=SAPProtoFields(data);NSNumber *status=num(f,98,nil);NSString *error=string(f,99);NSArray *entries=messages(f,2);
- if(!status||status.unsignedLongLongValue!=200||error.length||!entries)return nil;
- // An explicitly malformed error string must not be mistaken for its default.
- for(NSDictionary *field in f)if([field[@"number"]unsignedIntValue]==99&&(!error||[field[@"wire"]unsignedIntValue]!=2))return nil;
- NSSet *scope=[NSSet setWithArray:wanted];NSMutableDictionary *out=NSMutableDictionary.dictionary;
- for(NSArray *entry in entries){NSString *u=string(entry,1);NSNumber *saved=num(entry,2,@0);if(!u||![scope containsObject:u]||out[u]||!saved||saved.unsignedLongLongValue>1)return nil;out[u]=@([saved boolValue]);}
  return out.count==wanted.count?out:nil;}
 static NSArray *parseContexts(NSData *data){NSArray *f=SAPProtoFields(data);NSNumber *error=num(f,2,@0);NSArray *infos=messages(f,1);if(!error||error.unsignedLongLongValue||!infos)return nil;
  NSMutableArray *out=NSMutableArray.array;NSMutableSet *seen=NSMutableSet.set;
@@ -88,10 +81,10 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
 @interface SAPOfflineLibraryDelete:NSObject
 @property(nonatomic,strong)SAPOfflineLibraryDelete *keepAlive;
 @property(nonatomic,strong)NSProgress *progress;
-@property(nonatomic,copy)NSArray *input,*uris,*libraryURIs,*contexts,*albumURIs,*playlistContexts;
+@property(nonatomic,copy)NSArray *input,*uris,*contexts,*albumURIs,*playlistContexts;
 @property(nonatomic,strong)NSSet *selected;
-@property(nonatomic,strong)NSMutableDictionary *rows,*states,*saved,*latestStates,*latestSaved,*notes,*albumMembership;
-@property(nonatomic,strong)NSMutableSet *safeAlbums;
+@property(nonatomic,strong)NSMutableDictionary *rows,*states,*latestStates,*notes;
+@property(nonatomic,strong)NSMutableSet *held;
 @property(nonatomic,copy)void(^event)(NSDictionary *);
 @property(nonatomic,copy)void(^completion)(NSArray *,NSString *);
 @property(nonatomic,copy)dispatch_block_t cancelRead;
@@ -108,7 +101,6 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
 - (void)nextAlbum:(NSUInteger)index;
 - (void)nextPlaylist:(NSUInteger)index;
 - (void)removeTracks:(NSUInteger)index;
-- (void)removeSavedTracks:(NSUInteger)index;
 - (void)verify;
 - (BOOL)allSelected:(NSArray *)items;
 @end
@@ -131,11 +123,11 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
 - (void)note:(NSString *)message uri:(NSString *)uri{if(!uri)return;NSMutableOrderedSet *a=self.notes[uri];if(!a){a=NSMutableOrderedSet.orderedSet;self.notes[uri]=a;}[a addObject:message];}
 - (void)finish:(NSString *)error{if(self.finished)return;self.finished=YES;[self stopRead];for(dispatch_source_t timer in @[self.retry?:NSNull.null,self.phaseDeadline?:NSNull.null])if((id)timer!=NSNull.null)dispatch_source_cancel(timer);self.retry=nil;self.phaseDeadline=nil;
  NSMutableArray *results=NSMutableArray.array;BOOL retained=NO;
- for(NSString *u in self.uris){BOOL offline=self.latestStates[u]&&[self.latestStates[u]unsignedIntegerValue]==0;BOOL library=self.latestSaved[u]&&![self.latestSaved[u]boolValue];for(NSString *album in self.albumMembership[u])if([self.saved[album]boolValue]&&(!self.latestSaved[album]||[self.latestSaved[album]boolValue]))library=NO;
+ for(NSString *u in self.uris){BOOL offline=self.latestStates[u]&&[self.latestStates[u]unsignedIntegerValue]==0;
+  if(offline)SAPRemoveOfflineLyrics(u,@[u]);
   if(!offline){retained=YES;[self note:self.latestStates[u]?@"Spotify still reports a download, pending policy, expired item, or error state.":@"Offline removal was not confirmed by an exact native readback." uri:u];}
-  if(!library){retained=YES;[self note:@"Saved-library removal was not confirmed by an exact native readback." uri:u];}
   NSString *detail=[self.notes[u]array]?[[self.notes[u]array]componentsJoinedByString:@" "]:@"";
-  [results addObject:@{@"uri":u,@"name":self.rows[u][@"name"]?:u,@"offline_removed":@(offline),@"library_removed":@(library),@"detail":detail}];}
+  [results addObject:@{@"uri":u,@"name":self.rows[u][@"name"]?:u,@"offline_removed":@(offline),@"held_by_collection":@([self.held containsObject:u]),@"detail":detail}];}
  NSString *finalError=error?:retained?@"Spotify did not confirm removal of every selected track. Retained and uncertain results are listed individually.":nil;
  [self traceEntries:results stage:"result_items" facts:@{@"readback_required":@YES}];
  DELETE_TRACE("finished",@{@"cancelled":@(self.cancelled),@"selected_count":@(self.uris.count),@"unconfirmed_results":@(retained),@"verification_attempts":@(self.traceVerificationCount),@"error":finalError?:NSNull.null,@"success":@(!error.length&&!retained),@"filesystem_files_deleted_directly":@NO});
@@ -160,18 +152,18 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
   if(![self active]||epoch!=self.epoch)return;[self stopRead];reply(data,error);});});
  if([self active]&&epoch==self.epoch)self.cancelRead=cancel;else if(cancel)cancel();
 }
-- (void)readBatches:(NSArray *)uris saved:(BOOL)saved index:(NSUInteger)index into:(NSMutableDictionary *)out reply:(void(^)(BOOL))reply{
- if(![self active])return;if(index>=uris.count){reply(YES);return;}NSArray *batch=[uris subarrayWithRange:NSMakeRange(index,MIN(saved?64:128,uris.count-index))];NSMutableData *request=NSMutableData.data;
- for(NSString *u in batch)[request appendData:str(saved?3:1,u)];
- [self read:saved?Library:Offline method:saved?@"Contains":@"GetItems" payload:request reply:^(NSData *data,NSString *error){NSDictionary *values=error?nil:saved?parseSaved(data,batch):parseItems(data,batch);
+- (void)readStates:(NSArray *)uris index:(NSUInteger)index into:(NSMutableDictionary *)out reply:(void(^)(BOOL))reply{
+ if(![self active])return;if(index>=uris.count){reply(YES);return;}NSArray *batch=[uris subarrayWithRange:NSMakeRange(index,MIN((NSUInteger)128,uris.count-index))];NSMutableData *request=NSMutableData.data;
+ for(NSString *u in batch)[request appendData:str(1,u)];
+ [self read:Offline method:@"GetItems" payload:request reply:^(NSData *data,NSString *error){NSDictionary *values=error?nil:parseItems(data,batch);
   if([self tracing]){NSMutableArray *entries=NSMutableArray.array;for(NSString *u in batch)[entries addObject:@{@"uri":u,@"value":values[u]?:NSNull.null}];
-   [self traceEntries:entries stage:"native_values" facts:@{@"method":saved?@"Contains":@"GetItems",@"verifying":@(self.verifying),@"parser_accepted":@(values!=nil),@"error":error?:NSNull.null,@"response_shape":values?@[]:fieldShape(SAPProtoFields(data))}];}
-  if(!values){reply(NO);return;}[out addEntriesFromDictionary:values];[self readBatches:uris saved:saved index:index+batch.count into:out reply:reply];}];
+   [self traceEntries:entries stage:"native_values" facts:@{@"method":@"GetItems",@"verifying":@(self.verifying),@"parser_accepted":@(values!=nil),@"error":error?:NSNull.null,@"response_shape":values?@[]:fieldShape(SAPProtoFields(data))}];}
+  if(!values){reply(NO);return;}[out addEntriesFromDictionary:values];[self readStates:uris index:index+batch.count into:out reply:reply];}];
 }
 - (BOOL)allSelected:(NSArray *)items{if(!items.count)return NO;for(id u in items)if(!valid(u,@"track")||![self.selected containsObject:u])return NO;return YES;}
 - (void)begin{
  if(SAPTraceIsActive()){self.traceGeneration=SAPTraceGeneration();self.traceID=SAPTraceBegin(@"offline_library_delete",@"pixie",@{@"input_count":@([self.input isKindOfClass:NSArray.class]?self.input.count:0),@"automatic_replay":@NO});}
- NSMutableOrderedSet *ids=NSMutableOrderedSet.orderedSet,*albums=NSMutableOrderedSet.orderedSet;self.rows=NSMutableDictionary.dictionary;self.notes=NSMutableDictionary.dictionary;self.safeAlbums=NSMutableSet.set;self.albumMembership=NSMutableDictionary.dictionary;
+ NSMutableOrderedSet *ids=NSMutableOrderedSet.orderedSet,*albums=NSMutableOrderedSet.orderedSet;self.rows=NSMutableDictionary.dictionary;self.notes=NSMutableDictionary.dictionary;self.held=NSMutableSet.set;
  if(![self.input isKindOfClass:NSArray.class]||!self.input.count||self.input.count>10000){[self finish:@"Invalid or oversized track selection."];return;}
  for(id row in self.input){if(![row isKindOfClass:NSDictionary.class]||!valid(row[@"uri"],@"track")||(row[@"album_uri"]&&(![row[@"album_uri"]isKindOfClass:NSString.class]||([row[@"album_uri"]length]&&!valid(row[@"album_uri"],@"album"))))){[self finish:@"Invalid selected track or album identity. No commands were sent."];return;}
   NSString *u=row[@"uri"];if(self.rows[u]&&![self.rows[u][@"album_uri"]?:@"" isEqual:row[@"album_uri"]?:@""]){[self finish:@"Conflicting selected track identities. No commands were sent."];return;}
@@ -184,12 +176,10 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
    NSUInteger contextState=[context[@"state"]unsignedIntegerValue];if(contextState==2||contextState==4||contextState==5)[busy addObject:@{@"uri":u?:@"",@"state":@(contextState)}];
    if(valid(u,@"album"))[albums addObject:u];if(valid(u,@"playlist"))[playlists addObject:context];
    [self traceMembership:u items:context[@"items"] source:@"native_context_preflight"];
-   if(![self allSelected:context[@"items"]])for(NSString *t in context[@"items"])if([self.selected containsObject:t])[self note:[NSString stringWithFormat:@"Preserved %@ because it includes unselected or unsupported items.",u]uri:t];}
+   if(![self allSelected:context[@"items"]])for(NSString *t in context[@"items"])if([self.selected containsObject:t]){[self note:@"Kept because an album or playlist that holds it also has unselected or unsupported items." uri:t];[self.held addObject:t];}}
   if(busy.count){[self finishBlockedByActiveDownload:busy];return;}
-  self.albumURIs=albums.array;self.playlistContexts=playlists;NSMutableOrderedSet *library=[NSMutableOrderedSet orderedSetWithArray:self.uris];[library addObjectsFromArray:self.albumURIs];self.libraryURIs=library.array;
-  self.states=NSMutableDictionary.dictionary;self.saved=NSMutableDictionary.dictionary;
-  [self readBatches:self.uris saved:NO index:0 into:self.states reply:^(BOOL ok){if(!ok){[self finish:@"Spotify omitted or returned invalid selected-item states. No commands were sent."];return;}
-   [self readBatches:self.libraryURIs saved:YES index:0 into:self.saved reply:^(BOOL ok){if(!ok){[self finish:@"Spotify omitted or returned invalid saved-library flags. No commands were sent."];return;}[self nextAlbum:0];}];}];
+  self.albumURIs=albums.array;self.playlistContexts=playlists;self.states=NSMutableDictionary.dictionary;
+  [self readStates:self.uris index:0 into:self.states reply:^(BOOL ok){if(!ok){[self finish:@"Spotify omitted or returned invalid selected-item states. No commands were sent."];return;}[self nextAlbum:0];}];
  }];
 }
 // Mutations have their own bounded gate. A timeout advances to readback; late
@@ -202,9 +192,6 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
   if(![self active]||epoch!=self.epoch)return;[self stopRead];next();});};
  dispatch_block_t done=^{advance(@"callback");};self.readDeadline=SAPScheduleDeadline(dispatch_get_main_queue(),8,^{advance(@"timeout");});send(done);
 }
-- (void)removeLibrary:(NSArray *)uris next:(dispatch_block_t)next{if(!uris.count){next();return;}NSMutableData *payload=NSMutableData.data;for(NSString *u in uris)[payload appendData:SAPProtoBytes(2,str(1,u))];
- [self command:^(dispatch_block_t done){SAPInvokeServiceOnce(@"spotify.collection_esperanto.proto.CollectionService",@"Remove",payload,^(NSData *d,NSString *e,SAPCommandInvocationDisposition disposition){
-  DELETE_TRACE("command_reply",@{@"method":@"Collection.Remove",@"targets":uris,@"transport_invoked":@(disposition==SAPCommandInvoked),@"response_received":@(d!=nil),@"response_bytes":@(d.length),@"response_shape":fieldShape(SAPProtoFields(d)),@"error":e?:NSNull.null,@"effect_confirmed":@NO});done();});}method:@"Collection.Remove" targets:uris next:next];}
 - (void)nextAlbum:(NSUInteger)index{
  if(![self active])return;if(index>=self.albumURIs.count){[self nextPlaylist:0];return;}NSString *u=self.albumURIs[index];NSDictionary *context=nil;for(NSDictionary *c in self.contexts)if([c[@"uri"]isEqual:u]){context=c;break;}
  if(context&&![self allSelected:context[@"items"]]){DELETE_TRACE("album_preserved",@{@"uri":u,@"reason":@"native_context_contains_unselected_or_unsupported_tracks"});dispatch_async(dispatch_get_main_queue(),^{[self nextAlbum:index+1];});return;}
@@ -214,11 +201,11 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
    if(error)proof[@"reason"]=@"transport_error";DELETE_TRACE("album_metadata",proof);
    [self traceEntries:fields stage:"album_track_fields" facts:@{@"album_uri":u,@"source":@"received_metadata_fields",@"absent_values":@"null; membership requires identity, not display hydration"}];
    if(tracks)[self traceMembership:u items:tracks source:@"validated_album_metadata"];
-   DELETE_TRACE("album_decision",@{@"uri":u,@"metadata_valid":@(tracks!=nil),@"all_tracks_selected":@([self allSelected:tracks]),@"native_context_present":@(context!=nil),@"saved_at_preflight":self.saved[u]?:NSNull.null,@"policy_reset_authorized":@(context&&[self allSelected:tracks])});}
-  if(![self allSelected:tracks]){for(NSString *t in self.uris)if([self.rows[t][@"album_uri"]isEqual:u])[self note:@"Saved album and album download policy were preserved: full selected membership was not proven." uri:t];[self nextAlbum:index+1];return;}
-  [self.safeAlbums addObject:u];for(NSString *track in tracks){NSMutableSet *members=self.albumMembership[track];if(!members){members=NSMutableSet.set;self.albumMembership[track]=members;}[members addObject:u];}dispatch_block_t removeSaved=^{[self removeLibrary:[self.saved[u]boolValue]?@[u]:@[] next:^{[self nextAlbum:index+1];}];};
+   DELETE_TRACE("album_decision",@{@"uri":u,@"metadata_valid":@(tracks!=nil),@"all_tracks_selected":@([self allSelected:tracks]),@"native_context_present":@(context!=nil),@"policy_reset_authorized":@(context&&[self allSelected:tracks])});}
+  if(![self allSelected:tracks]){for(NSString *t in self.uris)if([self.rows[t][@"album_uri"]isEqual:u])[self note:@"Album download policy was preserved: full selected membership was not proven." uri:t];[self nextAlbum:index+1];return;}
+  dispatch_block_t next=^{[self nextAlbum:index+1];};
   if(context){[self emit:@"removing" uri:tracks[0] completed:0];[self command:^(dispatch_block_t done){SAPResetEntityOffline(u,^(BOOL attempted,NSString *failure){
-   DELETE_TRACE("command_reply",@{@"method":@"resetEntityOfflineAvailabilityWithURL:",@"uri":u,@"handler_returned":@(attempted),@"error":failure?:NSNull.null,@"effect_confirmed":@NO});done();});}method:@"resetEntityOfflineAvailabilityWithURL:" targets:@[u] next:removeSaved];}else removeSaved();
+   DELETE_TRACE("command_reply",@{@"method":@"resetEntityOfflineAvailabilityWithURL:",@"uri":u,@"handler_returned":@(attempted),@"error":failure?:NSNull.null,@"effect_confirmed":@NO});done();});}method:@"resetEntityOfflineAvailabilityWithURL:" targets:@[u] next:next];}else next();
  }];
 }
 - (void)nextPlaylist:(NSUInteger)index{
@@ -234,7 +221,8 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
  dispatch_block_t cancel=SAPFetchPlaylistContents(u,reply);if([self active]&&epoch==self.epoch)self.cancelRead=cancel;else if(cancel)cancel();
 }
 - (void)removeTracks:(NSUInteger)index{
- if(![self active])return;if(index>=self.uris.count){[self removeSavedTracks:0];return;}NSString *u=self.uris[index];
+ if(![self active])return;if(index>=self.uris.count){self.verifyAttempt=0;self.verifying=YES;
+  self.phaseDeadline=SAPScheduleDeadline(dispatch_get_main_queue(),8,^{[self finish:@"Native verification timed out. Unconfirmed removals remain uncertain."];});[self verify];return;}NSString *u=self.uris[index];
  [self read:Offline method:@"GetItems" payload:str(1,u) reply:^(NSData *data,NSString *error){NSDictionary *state=error?nil:parseItems(data,@[u]);if(!state){[self note:@"Targeted removal was skipped because its current native state could not be read." uri:u];[self removeTracks:index+1];return;}
   DELETE_TRACE("track_decision",@{@"uri":u,@"current_state":state[u],@"not_downloaded_state":@0,@"remove_requested":@([state[u]unsignedIntegerValue]!=0)});
   if([state[u]unsignedIntegerValue]==0){[self removeTracks:index+1];return;}[self emit:@"removing" uri:u completed:index];
@@ -242,28 +230,16 @@ static NSArray *albumTracks(NSData *data,NSString *uri,NSMutableDictionary *proo
    DELETE_TRACE("command_reply",@{@"method":@"RemoveDownload",@"uri":u,@"transport_invoked":@(disposition==SAPCommandInvoked),@"response_received":@(d!=nil),@"response_bytes":@(d.length),@"response_shape":fieldShape(SAPProtoFields(d)),@"error":e?:NSNull.null,@"effect_confirmed":@NO});done();});}method:@"RemoveDownload" targets:@[u] next:^{[self removeTracks:index+1];}];
  }];
 }
-- (void)removeSavedTracks:(NSUInteger)index{
- if(![self active])return;if(index>=self.uris.count){self.verifyAttempt=0;self.verifying=YES;
-  self.phaseDeadline=SAPScheduleDeadline(dispatch_get_main_queue(),8,^{[self finish:@"Native verification timed out. Unconfirmed removals remain uncertain."];});[self verify];return;}
- NSArray *batch=[self.uris subarrayWithRange:NSMakeRange(index,MIN((NSUInteger)64,self.uris.count-index))];NSMutableArray *remove=NSMutableArray.array;for(NSString *u in batch)if([self.saved[u]boolValue])[remove addObject:u];
- [self removeLibrary:remove next:^{[self removeSavedTracks:index+batch.count];}];
-}
 - (void)verify{
- if(![self active])return;if([self tracing])self.traceVerificationCount++;[self emit:@"verifying" uri:nil completed:0];NSMutableDictionary *states=NSMutableDictionary.dictionary,*saved=NSMutableDictionary.dictionary;self.latestStates=nil;self.latestSaved=nil;
- [self readBatches:self.uris saved:NO index:0 into:states reply:^(BOOL offlineOK){self.latestStates=offlineOK?states:nil;
-  [self readBatches:self.libraryURIs saved:YES index:0 into:saved reply:^(BOOL savedOK){self.latestSaved=savedOK?saved:nil;BOOL complete=offlineOK&&savedOK;
-   for(NSString *u in self.uris)if([states[u]unsignedIntegerValue]!=0||!states[u]||!saved[u]||[saved[u]boolValue])complete=NO;
-   // Album readbacks are included even though each row's library flag refers to
-   // the selected track. A saved album that remains is reported explicitly.
-   for(NSString *a in self.safeAlbums)if([self.saved[a]boolValue]&&(!saved[a]||[saved[a]boolValue]))complete=NO;
-   for(NSString *a in self.albumURIs)if([saved[a]boolValue])for(NSString *u in self.uris)if([self.rows[u][@"album_uri"]isEqual:a]||[self.albumMembership[u]containsObject:a])[self note:[self.safeAlbums containsObject:a]?@"Spotify still reports the wholly selected album as saved.":@"The associated saved album was preserved." uri:u];
+ if(![self active])return;if([self tracing])self.traceVerificationCount++;[self emit:@"verifying" uri:nil completed:0];NSMutableDictionary *states=NSMutableDictionary.dictionary;self.latestStates=nil;
+ [self readStates:self.uris index:0 into:states reply:^(BOOL offlineOK){self.latestStates=offlineOK?states:nil;BOOL complete=offlineOK;
+   for(NSString *u in self.uris)if([states[u]unsignedIntegerValue]!=0||!states[u])complete=NO;
    if([self tracing]){NSMutableArray *entries=NSMutableArray.array;
-    for(NSString *u in self.uris)[entries addObject:@{@"uri":u,@"before_state":self.states[u]?:NSNull.null,@"after_state":self.latestStates[u]?:NSNull.null,@"before_saved":self.saved[u]?:NSNull.null,@"after_saved":self.latestSaved[u]?:NSNull.null,@"offline_removed":@(self.latestStates[u]&&[self.latestStates[u]unsignedIntegerValue]==0),@"not_downloaded_state":@0}];
-    [self traceEntries:entries stage:"verified_items" facts:@{@"attempt":@(self.verifyAttempt+1),@"offline_read_valid":@(offlineOK),@"library_read_valid":@(savedOK),@"complete":@(complete),@"holding_contexts_source":@"preflight snapshot only; not queried again by verification"}];}
+    for(NSString *u in self.uris)[entries addObject:@{@"uri":u,@"before_state":self.states[u]?:NSNull.null,@"after_state":self.latestStates[u]?:NSNull.null,@"offline_removed":@(self.latestStates[u]&&[self.latestStates[u]unsignedIntegerValue]==0),@"not_downloaded_state":@0}];
+    [self traceEntries:entries stage:"verified_items" facts:@{@"attempt":@(self.verifyAttempt+1),@"offline_read_valid":@(offlineOK),@"complete":@(complete),@"holding_contexts_source":@"preflight snapshot only; not queried again by verification"}];}
    if(complete){[self emit:@"finished" uri:nil completed:self.uris.count];[self finish:nil];return;}
    if(++self.verifyAttempt>=5){[self finish:nil];return;}
    self.retry=SAPScheduleDeadline(dispatch_get_main_queue(),.25,^{self.retry=nil;[self verify];});
-  }];
  }];
 }
 @end

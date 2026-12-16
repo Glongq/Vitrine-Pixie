@@ -1,3 +1,4 @@
+#include "TargetProfile.h"
 #import <Foundation/Foundation.h>
 #import "DiagnosticTrace.h"
 #import <mach/mach.h>
@@ -22,7 +23,7 @@ void SAPObserveMediaKeyPath(const uint64_t *registers,uintptr_t image) {
     if(!SAPTraceIsActive()||!registers||!image)return;
     uint64_t generation=SAPTraceGeneration();
     uintptr_t owner=registers[0],descriptor=0,cached=0,request=0,cipher=0;uint8_t file[20]={0};
-    if(owner>UINTPTR_MAX-0xc8 || !readPointer(owner+0xc8,&descriptor,8)||descriptor>UINTPTR_MAX-4||
+    if(owner>UINTPTR_MAX-SAP_OFFLINE_DESCRIPTOR_OFFSET || !readPointer(owner+SAP_OFFLINE_DESCRIPTOR_OFFSET,&descriptor,8)||descriptor>UINTPTR_MAX-4||
        !readPointer(descriptor+4,file,sizeof(file)) || !readPointer(owner+0x20,&cached,8) ||
        !readPointer(owner+0x10,&request,8)||!readPointer(owner+0x18,&cipher,8)) {
         SAP_TRACE("export","native_media_key_path_unreadable",0,@{@"key_bytes_read":@NO});return;

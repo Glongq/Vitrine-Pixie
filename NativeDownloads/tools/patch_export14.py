@@ -19,9 +19,23 @@ import patch_aesblock
 
 BASE = 0x100000000
 SYMBOL = b"SAPObserveExportBoundaryV2\0"
-POINTS = [*legacy.POINTS, patch_export13.PATH_POINT, patch_export13.BLOB_POINT,
-          ("MediaContext", patch_media_context.ENTRY, patch_media_context.CAVE,
-           patch_media_context.EXPECTED, 6), patch_media_record.POINT]
+from pixie_target import PROFILE
+
+# These instructions are replayed verbatim from the trampoline.  In
+# particular, a PC-relative instruction cannot safely be copied this way.
+REPLAY_INSTRUCTIONS = {
+    0: 'ff0301d1fd7b03a9fdc30091e20308aa',
+    1: 'ff0302d1f65705a9f44f06a9fd7b07a9',
+    2: 'f657bda9f44f01a9fd7b02a9fd830091',
+    3: 'fa67bba9f85f01a9f65702a9f44f03a9',
+    4: 'ff4305d1fc6f0fa9fa6710a9f85f11a9',
+    5: 'f657bda9f44f01a9fd7b02a9fd830091',
+    6: 'a15e4039', 7: 'fd7b42a9', 10: 'e003803d',
+}
+
+POINTS = [(point["name"], int(point["entry"], 16), int(point.get("cave", "0"), 16),
+           bytes.fromhex(point["original"]), point["kind"])
+          for point in PROFILE["export_patch"]["points"] if point["kind"] != 10]
 
 
 @cache
@@ -92,13 +106,15 @@ Lname:
 
 
 def new_point(point):
-    name, entry, _, displaced, kind = point
+    name, entry, cave, displaced, kind = point
     # Separate 512-byte caves; no overlap with historical 0x22100+ probes.
-    return name, entry, BASE+0x1e000+kind*512, displaced, kind
+    return name, entry, cave or BASE+0x1e000+kind*512, displaced, kind
 
 
 def trampoline(point):
     name, entry, cave, displaced, kind = new_point(point)
+    if displaced.hex() != REPLAY_INSTRUCTIONS.get(kind):
+        raise ValueError(f'{name} instructions cannot be replayed by this trampoline')
     code = bytearray(template(kind))
     symbol = code.index(SYMBOL)
     words = [struct.unpack_from('<I', code, i)[0] for i in range(0, symbol, 4)]

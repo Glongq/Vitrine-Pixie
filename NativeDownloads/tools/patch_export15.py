@@ -10,12 +10,14 @@ import patch_export14 as previous
 legacy=previous.legacy
 BASE=previous.BASE
 SYMBOL=previous.SYMBOL
-POINT=('UnsealedMediaKey',0x103cc61f8,0x10001f400,bytes.fromhex('e003803d'),10)
-POINTS=[*previous.POINTS,POINT]
-GUARD_OFFSET=0x3cc61f0
-GUARD=bytes.fromhex('857b7995c04af83ce003803d')
-CALLER_OFFSET=0x20fd5c0
-CALLER=bytes.fromhex('000540f9080040f9081540f921510091e20313aa00013fd6')
+profile = previous.PROFILE["export_patch"]
+point = next(item for item in profile["points"] if item["kind"] == 10)
+POINT = (point["name"], int(point["entry"], 16), int(point.get("cave", "0"), 16), bytes.fromhex(point["original"]), point["kind"])
+POINTS = [*previous.POINTS, POINT]
+GUARD_OFFSET = int(profile["guard_offset"], 16)
+GUARD = bytes.fromhex(profile["guard"])
+CALLER_OFFSET = int(profile["caller_offset"], 16)
+CALLER = bytes.fromhex(profile["caller"])
 
 new_point=previous.new_point
 trampoline=previous.trampoline

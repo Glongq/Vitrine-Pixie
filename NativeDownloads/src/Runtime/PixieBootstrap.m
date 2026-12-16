@@ -1,3 +1,4 @@
+#import "OfflineBackup.h"
 #import "Localization.h"
 #import "SupportLog.h"
 #import "DownloadCompatibility.h"
@@ -49,6 +50,7 @@ __attribute__((constructor)) static void SAPLoad(void) {
         SAPInstallAVHooks();
         SAPInstallOfflineFlags();
         SAPInstallOfflineConfig();
+        SAPInstallOfflineBackup();
         SAPInstallNativeOffline();
         SAPInstallTrackDownloader();
         SAPSetOfflineKeySuccessObserver(SAPExportObserveOfflineSuccess);

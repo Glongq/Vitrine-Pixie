@@ -1,7 +1,8 @@
 # Pixie integration map
 
-Current target: Vitrine 1.0.0-beta.16, Spotify 9.1.90, Pixie 1.4.
-This map describes the existing implementation; it does not introduce a new API.
+This map describes Pixie's source layout. The original upstream target is Spotify 9.1.90;
+Vitrine's multi-version build and device verification are described in
+[Pixie integration and version updates](../../../../docs/pixie.md).
 
 ## Start here
 

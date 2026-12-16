@@ -102,7 +102,7 @@ static void observe(unsigned kind,const uint64_t *frame,uintptr_t image) {
     }
     uintptr_t functor=0,wrapper=0,owner=0,descriptor=0;BOOL functorRead=readBytes(frame[0],&functor,sizeof(functor));SAPTraceID op=0;uint8_t fileID[20]={0},ownerFile[20]={0};
     if(functorRead&&functor)readBytes(functor,&wrapper,sizeof(wrapper));if(wrapper)readBytes(wrapper+8,&owner,sizeof(owner));
-    BOOL ownerFileRead=owner&&readBytes(owner+0xc8,&descriptor,sizeof(descriptor))&&readBytes(descriptor+4,ownerFile,20);
+    BOOL ownerFileRead=owner&&readBytes(owner+SAP_OFFLINE_DESCRIPTOR_OFFSET,&descriptor,sizeof(descriptor))&&readBytes(descriptor+4,ownerFile,20);
     NSMutableArray *candidates=[NSMutableArray array];BOOL exactIdentity=YES;
     if(functorRead){os_unfair_lock_lock(&mapLock);
         for(unsigned pass=0;pass<2;pass++){

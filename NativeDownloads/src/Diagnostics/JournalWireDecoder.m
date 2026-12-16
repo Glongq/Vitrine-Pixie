@@ -241,4 +241,3 @@ void SAPJournalObserveCall(NSString *method, NSData *request, NSData *response, 
         SAPJournalEndSessionIfIdle();
     });
 }
-

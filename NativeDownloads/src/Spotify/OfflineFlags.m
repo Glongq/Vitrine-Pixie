@@ -1,3 +1,4 @@
+#import "OfflineBackup.h"
 #import "OfflineFlags.h"
 #import "OfflineLimits.h"
 #import "DiagnosticTrace.h"
@@ -47,8 +48,10 @@ static void replace(Class cls, SEL sel, Method method, id block, NSMutableArray 
 void SAPInstallOfflineFlags(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        flags = @{@"offline": @"1", @"can-use-offline": @"1",
-                  @"max-offline-downloads-per-device": @(SAPMinimumTrackLimit).stringValue, @"max-offline-tracks": @(SAPMinimumTrackLimit).stringValue};
+        NSMutableDictionary *forced = [@{@"offline": @"1", @"can-use-offline": @"1",
+                  @"max-offline-downloads-per-device": @(SAPMinimumTrackLimit).stringValue, @"max-offline-tracks": @(SAPMinimumTrackLimit).stringValue} mutableCopy];
+        forced[@"offline-backup"] = SAPOfflineBackupValue();
+        flags = forced;
         NSMutableArray *list = [NSMutableArray array];
         // Product-state-specific selectors only; no NSObject/dictionary-wide hooks.
         Class cls = NSClassFromString(@"SPTCoreProductState");

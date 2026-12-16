@@ -1,31 +1,49 @@
-name: Pixie 1.4 — Vitrine b16 / Spotify 9.1.90
+name: Pixie 1.5 — Vitrine 1.0.0-beta.22
+
+# Vitrine 1.0.0-beta.22 with patches/vitrine-pixie.patch applied. On a push the patch is checked against Vitrine and
+# Pixie's host tests run. Run it by hand with a link to your own decrypted Spotify IPA to get an IPA with Pixie.
 
 on:
   push:
-    paths: ['NativeDownloads/**', 'vitrine-upstream/tweak/Sources/**', 'Makefile', '.github/workflows/native-downloads.yml']
+    paths: ['patches/**', 'NativeDownloads/**', '.github/workflows/native-downloads.yml']
   pull_request:
-    paths: ['NativeDownloads/**', 'vitrine-upstream/tweak/Sources/**', 'Makefile', '.github/workflows/native-downloads.yml']
+    paths: ['patches/**', 'NativeDownloads/**', '.github/workflows/native-downloads.yml']
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: 'Optional HTTPS URL to the compatible Vitrine b16 / Spotify 9.1.90 / Vitrine beta 16 IPA'
-        required: false
-        default: ''
+        description: "Direct link to a decrypted Spotify IPA (9.2.4 recommended)"
+        required: true
         type: string
-      vitrine_dylib_url:
-        description: 'HTTPS URL of spotifyglass.dylib rebuilt from these sources; required for packaging'
-        required: false
-        default: ''
-        type: string
+      upload_method:
+        description: "Where to put the result"
+        default: artifacts
+        type: choice
+        options: [artifacts, filebin, both]
 
 permissions:
   contents: read
 
+env:
+  VITRINE_COMMIT: 3af48ad
+  THEOS: ${{ github.workspace }}/theos
+
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: My-Name-Is-Jeff/vitrine
+          path: vitrine
+          fetch-depth: 0
+      - name: Apply the Pixie patch
+        working-directory: vitrine
+        run: |
+          git checkout "$VITRINE_COMMIT"
+          git apply --check ../patches/vitrine-pixie.patch
+          git apply ../patches/vitrine-pixie.patch
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -34,8 +52,10 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      - run: python3 NativeDownloads/tools/validate_vitrine_9190.py
-      - run: python3 NativeDownloads/tools/test.py --build-dir outputs/ci-host-tests
+      - working-directory: vitrine
+        run: python3 vendor/vitrine-pixie/NativeDownloads/tools/test.py --build-dir ../outputs/ci-host-tests
+      - working-directory: vitrine
+        run: python3 scripts/check-languages.py tweak/Sources
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,29 +63,56 @@ jobs:
           path: outputs/ci-host-tests
           retention-days: 7
 
-  package:
-    if: github.event_name == 'workflow_dispatch' && inputs.ipa_url != ''
-    needs: validate
-    runs-on: macos-15
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: levibostian/action-hide-sensitive-inputs@v1
+      - uses: actions/checkout@v5
         with:
-          python-version: '3.12'
-      - name: Fetch supplied artifacts and package
-        env:
-          SOURCE_IPA_URL: ${{ inputs.ipa_url }}
-          VITRINE_DYLIB_URL: ${{ inputs.vitrine_dylib_url }}
+          repository: My-Name-Is-Jeff/vitrine
+          path: vitrine
+          fetch-depth: 0
+      - name: Apply the Pixie patch
+        working-directory: vitrine
         run: |
-          case "$SOURCE_IPA_URL" in https://*) ;; *) exit 1 ;; esac
-          case "$VITRINE_DYLIB_URL" in https://*) ;; *) echo 'A current Vitrine library is required'; exit 1 ;; esac
-          curl --proto '=https' --proto-redir '=https' --location --fail "$SOURCE_IPA_URL" --output "$RUNNER_TEMP/source.ipa"
-          curl --proto '=https' --proto-redir '=https' --location --fail "$VITRINE_DYLIB_URL" --output "$RUNNER_TEMP/spotifyglass.dylib"
-          mkdir -p outputs/ci-package
-          python3 NativeDownloads/tools/build_vitrine_9190.py "$RUNNER_TEMP/source.ipa" --vitrine-dylib "$RUNNER_TEMP/spotifyglass.dylib" --output outputs/ci-package/Spotify-9.1.90-Vitrine-b16-Pixie-v1.4.ipa > outputs/ci-package/build-report.json
-      - uses: actions/upload-artifact@v4
+          git checkout "$VITRINE_COMMIT"
+          git apply ../patches/vitrine-pixie.patch
+      - uses: maxim-lobanov/setup-xcode@v1
         with:
-          name: vitrine-b16-9190-pixie-1.4
-          path: outputs/ci-package
+          xcode-version: latest-stable
+      - uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+      - name: Install tools
+        run: |
+          brew install make dpkg ldid
+          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+      - name: Download IPA
+        working-directory: vitrine
+        run: |
+          mkdir -p ipa
+          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+      - working-directory: vitrine
+        run: make release PIXIE=1
+      - uses: actions/upload-artifact@v5
+        if: inputs.upload_method != 'filebin'
+        with:
+          name: vitrine-pixie.ipa
+          path: vitrine/out/*.ipa
           if-no-files-found: error
-          retention-days: 7
+      - name: Upload to filebin.net
+        if: inputs.upload_method != 'artifacts'
+        working-directory: vitrine
+        run: |
+          BIN="vitrine-pixie-${{ github.run_id }}"
+          echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
+          for f in out/*.ipa; do
+            curl -fsS -X POST -H "Content-Type: application/octet-stream" --data-binary "@$f" "https://filebin.net/$BIN/$(basename "$f")" >/dev/null
+            echo "- https://filebin.net/$BIN/$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- _filebin deletes bins after a few days of inactivity, download promptly._" >> "$GITHUB_STEP_SUMMARY"

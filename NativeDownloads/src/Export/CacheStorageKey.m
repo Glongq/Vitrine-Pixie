@@ -1,3 +1,4 @@
+#include "TargetProfile.h"
 #import "CacheStorageKey.h"
 #import "ExportKeyVault.h"
 #import "CacheStorageLayout.h"
@@ -78,7 +79,7 @@ static void observeCipherCaller(const uint64_t *registers,uintptr_t image) {
     if(caller<image || caller-image>0x10000000)return;
     unsigned length=(unsigned)registers[2];
     if(length!=16 && length!=24 && length!=32)return;
-    if(caller-image==0x99bd68c || caller-image==0x99bd698)return;
+    if(caller-image==SAPCacheStorageCaller0 || caller-image==SAPCacheStorageCaller1)return;
     static struct {uintptr_t caller;unsigned length;} seen[32];
     static unsigned count;static uint64_t generation;
     uint64_t current=SAPTraceGeneration();BOOL added=NO;
@@ -235,7 +236,7 @@ void SAPObserveCacheStorageKey(const uint64_t *registers,uintptr_t image) {
     captureAesKey(registers,image);
     if(!registers || !image)return;
     uintptr_t caller=registers[30];
-    if(registers[2]==24 && caller>=image && caller-image==0x7970fe8) {
+    if(registers[2]==24 && caller>=image && caller-image==SAP_MEDIA_CONTEXT_OFFSET) {
         uint8_t key[24];
         if(!readBytes(registers[1],key,sizeof(key))) {
             memset_s(key,sizeof(key),0,sizeof(key));
@@ -267,7 +268,7 @@ void SAPObserveCacheStorageKey(const uint64_t *registers,uintptr_t image) {
         return;
     }
     if(registers[2]!=16)return;
-    if(caller<image || (caller-image!=0x99bd68c && caller-image!=0x99bd698))return;
+    if(caller<image || (caller-image!=SAPCacheStorageCaller0 && caller-image!=SAPCacheStorageCaller1))return;
     // Both call sites pass the same 20-byte SHA1 buffer to a 16-byte AES setter.
     uint8_t code[sizeof(SAPCacheStorageOwnerCode)];
     if(!readBytes(image+SAPCacheStorageOwnerOffset,code,sizeof(code)) ||

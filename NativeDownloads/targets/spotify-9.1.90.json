@@ -3,7 +3,7 @@
   "spotify_version": "9.1.90",
   "spotify_build": "919002269",
   "uuid": "fbce22c17e1b3e0d9be866ff9291943e",
-  "pixie_version": "1.4",
+  "pixie_version": "1.5",
   "minimum_ios": "15.0",
   "preferred_address": "0x100000000",
   "native": {
@@ -112,13 +112,16 @@
     "Diagnostics/SourceGraph.c",
     "Spotify/OfflineFlags.m",
     "Spotify/WireProto.m",
+    "Spotify/AccountAttributes.m",
     "Spotify/OfflineConfig.m",
+    "Spotify/OfflineBackup.m",
     "Diagnostics/TrackJournal.m",
     "Diagnostics/NativeErrorLog.m",
     "Diagnostics/PlayerTrace.m",
     "Spotify/NativeOfflineAdapter.m",
     "Spotify/NativeAlbumCommand.m",
     "Downloads/ManualTrackDownload.m",
+    "UI/PixieFeedback.m",
     "UI/PixieManagerActions.m",
     "UI/PixieManagerSettings.m",
     "UI/PixiePageController.m",
@@ -144,6 +147,7 @@
     "Spotify/SpotifyTransportHooks.m",
     "Spotify/SpotifyServiceCalls.m",
     "Spotify/SpotifyCommands.m",
+    "Spotify/OfflineLyrics.m",
     "Downloads/ArtistSessionOwnership.m",
     "Downloads/ArtistSessionState.m",
     "Downloads/ArtistSessionObservation.m",
@@ -227,5 +231,106 @@
   "audio_export": "experimental15-native-unseal",
   "swift_sources": [
     "Export/NativeShareBridge.swift"
-  ]
+  ],
+  "manager_layout": {
+    "reservation_counters": "0x2b0",
+    "queue_flags": "0x220",
+    "key_provider": "0x290"
+  },
+  "export_patch": {
+    "points": [
+      {
+        "name": "CacheKey",
+        "entry": "0x101daf0d0",
+        "original": "ff0301d1fd7b03a9fdc30091e20308aa",
+        "kind": 0
+      },
+      {
+        "name": "StreamKey",
+        "entry": "0x1012e2658",
+        "original": "ff0302d1f65705a9f44f06a9fd7b07a9",
+        "kind": 1
+      },
+      {
+        "name": "CacheCipher",
+        "entry": "0x1046ff01c",
+        "original": "f657bda9f44f01a9fd7b02a9fd830091",
+        "kind": 2
+      },
+      {
+        "name": "CacheCipherApple",
+        "entry": "0x1003dfb38",
+        "original": "fa67bba9f85f01a9f65702a9f44f03a9",
+        "kind": 3
+      },
+      {
+        "name": "MediaKeyPath",
+        "entry": "0x103594d70",
+        "original": "ff4305d1fc6f0fa9fa6710a9f85f11a9",
+        "kind": 4
+      },
+      {
+        "name": "MediaKeyBlob",
+        "entry": "0x1020fd560",
+        "original": "f657bda9f44f01a9fd7b02a9fd830091",
+        "kind": 5
+      },
+      {
+        "name": "MediaContext",
+        "entry": "0x107970fe8",
+        "original": "a15e4039",
+        "kind": 6
+      },
+      {
+        "name": "MediaRecord",
+        "entry": "0x1020fd5f0",
+        "original": "fd7b42a9",
+        "kind": 7
+      },
+      {
+        "name": "UnsealedMediaKey",
+        "entry": "0x103cc61f8",
+        "original": "e003803d",
+        "kind": 10
+      }
+    ],
+    "guard_offset": "0x3cc61f0",
+    "guard": "857b7995c04af83ce003803d",
+    "caller_offset": "0x20fd5c0",
+    "caller": "000540f9080040f9081540f921510091e20313aa00013fd6"
+  },
+  "cache_map": {
+    "guard_offset": "0x1daf0e0",
+    "guard": "008cc03de003803d084042b9e81300b92000c03d",
+    "owner_field": "0x230"
+  },
+  "export_layout": {
+    "owner_descriptor": "0xc8",
+    "guards": [
+      {
+        "offset": "0x6231e80",
+        "bytes": "130040f92000c03de003803d20c0c03ce0c3803c688640f8000540f9ff2300b9e1030091a3eb0294"
+      },
+      {
+        "offset": "0x62ecd54",
+        "bytes": "600e40f9686640f9090040f9290940f90111009120013fd6"
+      },
+      {
+        "offset": "0x9ab8744",
+        "bytes": "150040f9e00315aa130442f8"
+      },
+      {
+        "offset": "0x9ab8894",
+        "bytes": "a0220091614202917f4aee17"
+      }
+    ]
+  },
+  "cache_storage": {
+    "guard_offset": "0x99bd66c",
+    "guard": "e2b30291e01b40f9e1031caa45adb496e82340f9000140f91a77059492770594000340f9177705948f770594e02301914130199734008052b4831638e0230191a16302d1220080522ee54c96e0230191e1b30291820280522ae54c96e023019161c20891dcd45596",
+    "caller_offsets": [
+      "0x99bd68c",
+      "0x99bd698"
+    ]
+  }
 }

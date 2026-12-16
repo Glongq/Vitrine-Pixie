@@ -1,5 +1,5 @@
 #pragma once
 #import <UIKit/UIKit.h>
 
-// Pushes the manager onto the presenter's existing settings navigation stack.
+// Pushes the downloaded-tracks library onto the presenter's navigation stack.
 FOUNDATION_EXPORT void SAPShowOfflineLibrary(UIViewController *presenter);

@@ -87,4 +87,3 @@ void SAPJournalWriterLog(NSString *kind, NSString *format, ...) {
     va_end(arguments);
     SAPJournalWriterWrite(kind, detail);
 }
-

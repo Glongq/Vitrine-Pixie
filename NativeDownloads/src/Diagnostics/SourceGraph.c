@@ -48,7 +48,7 @@ void SAPReadSourceGraph(SAPSourceGraph *out) {
     // Verified in the supplied Spotify 9.1.90 executable: this callback loads
     // owner+0x78 and retains the native source/vtable layout.
     // Never apply this layout speculatively to a different callback/build.
-    if (out->callback.preferredAddress != SAP_TARGET_RENDER_CALLBACK) { out->status = 2; return; }
+    if (!SAP_TARGET_RENDER_CALLBACK || out->callback.preferredAddress != SAP_TARGET_RENDER_CALLBACK) { out->status = 2; return; }
     if (!readPointer(owner + 0x78, &out->source)) { out->status = 4; return; }
     if (!out->source) { out->status = 3; return; }
     if (!readPointer(out->source, &out->vtable) || !out->vtable) { out->status = 4; return; }

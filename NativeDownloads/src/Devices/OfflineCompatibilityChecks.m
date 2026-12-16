@@ -1,4 +1,5 @@
 #import "DownloadCompatibility.h"
+#import "Localization.h"
 #import "NativeOffline.h"
 #import "TrackDownload.h"
 #import "TrackJournal.h"
@@ -26,32 +27,36 @@ static NSDictionary *deviceFields(NSArray *fields) {
 
 NSDictionary *SAPDownloadCompatibilityReport(void) {
     os_unfair_lock_lock(&compatibilityLock);NSDictionary *value=latestCompatibility;os_unfair_lock_unlock(&compatibilityLock);
-    return value?:@{@"status":@"not_checked",@"detail":@"No explicit quota and license check has completed this launch."};
+    return value?:@{@"status":@"not_checked",@"detail":SAPT(@"No check has run since Spotify opened. Tap Refresh quotas and licenses.")};
 }
 NSString *SAPModeChangeBlockReason(NSDictionary *report) {
-    if(![report[@"status"]isEqual:@"complete"])return @"The quota and license check is incomplete. Mode was not changed.";
+    if(![report[@"status"]isEqual:@"complete"])return SAPT(@"Some answers to the last check did not arrive. The mode was not changed.");
     double age=NSDate.date.timeIntervalSince1970-[report[@"finished_at"]doubleValue];
-    if(age<0 || age>10)return @"The quota and license check is stale. Refresh it before changing mode.";
+    if(age<0 || age>10)return SAPT(@"The last check is stale. Refresh it, then try again.");
     NSDictionary *sources=report[@"sources"],*license=sources[@"licenses"],*playback=sources[@"playback"],*native=sources[@"native"],*preflight=sources[@"preflight"];
-    if([license[@"error"]unsignedLongLongValue])return [NSString stringWithFormat:@"LicenseStatus returned error %@. Mode was not changed.",license[@"error"]];
+    if([license[@"error"]unsignedLongLongValue])return [NSString stringWithFormat:SAPT(@"Spotify returned error %@ for the device slots. The mode was not changed."),license[@"error"]];
     if([license[@"max_licenses"]longLongValue]<=0 || [license[@"free_licenses"]longLongValue]<0 ||
-       [license[@"free_licenses"]longLongValue]>[license[@"max_licenses"]longLongValue])return @"Spotify did not report a usable device-license quota. Mode was not changed.";
-    if([license[@"free_licenses"]unsignedLongLongValue]==0)return @"Spotify reports 0 free device-license slots. Mode was not changed. This response does not identify where the slots are registered or whether this device already has a valid license.";
-    if(![playback[@"allowed"]boolValue])return @"Spotify currently reports offline playback as not allowed. Mode was not changed.";
-    if(![preflight[@"has_sufficient_storage"]boolValue] || [native[@"disk_full"]boolValue])return @"The storage check does not confirm enough space. Mode was not changed.";
-    if([preflight[@"downloads_in_progress"]unsignedLongLongValue] || SAPTrackDownloadActive())return @"A download is active. Stop it before changing mode.";
-    if([native[@"music_limit"]longLongValue]<=[native[@"current_tracks"]longLongValue])return @"The observed local track quota has no free capacity. Mode was not changed.";
-    if(![native[@"online"]boolValue] || ![native[@"connection_allows_offlining"]boolValue])return @"The native manager does not currently allow offline downloads on this connection. Mode was not changed.";
+       [license[@"free_licenses"]longLongValue]>[license[@"max_licenses"]longLongValue])return SAPT(@"Spotify did not report how many devices can keep offline music. The mode was not changed.");
+    if([license[@"free_licenses"]unsignedLongLongValue]==0)return SAPT(@"Spotify reports 0 free device slots. The mode was not changed. Open Offline devices to free a slot.");
+    if(![playback[@"allowed"]boolValue])return SAPT(@"Spotify has offline playback turned off for this device. The mode was not changed.");
+    if(![preflight[@"has_sufficient_storage"]boolValue] || [native[@"disk_full"]boolValue])return SAPT(@"Spotify does not confirm enough free storage. The mode was not changed.");
+    if([preflight[@"downloads_in_progress"]unsignedLongLongValue] || SAPTrackDownloadActive())return SAPT(@"A download is active. Stop it, then try again.");
+    if([native[@"music_limit"]longLongValue]<=[native[@"current_tracks"]longLongValue])return SAPT(@"This iPhone has reached Spotify's limit of downloaded tracks. The mode was not changed.");
+    if(![native[@"online"]boolValue] || ![native[@"connection_allows_offlining"]boolValue])return SAPT(@"Spotify does not allow downloads on this connection right now. The mode was not changed.");
     return nil;
 }
 NSString *SAPDownloadCompatibilityText(NSDictionary *report) {
     if(![report[@"status"]isEqual:@"complete"] && ![report[@"status"]isEqual:@"partial"])
-        return report[@"detail"]?:@"Not checked.";
+        return report[@"detail"]?:SAPT(@"Not checked.");
     NSDictionary *s=report[@"sources"],*l=s[@"licenses"],*p=s[@"playback"],*n=s[@"native"];
-    NSString *when=[[NSISO8601DateFormatter new]stringFromDate:[NSDate dateWithTimeIntervalSince1970:[report[@"finished_at"]doubleValue]]];
-    return [NSString stringWithFormat:@"Last explicit check: %@\nDevice licenses: %@ of %@ free\nOffline playback reported by Spotify: %@\nLocal track quota: %@/%@\n%@\nResponse source: Spotify's in-process offline API. A direct server response was not observed.",when,
-        l[@"free_licenses"]?:@"unknown",l[@"max_licenses"]?:@"unknown",p[@"allowed"]?([p[@"allowed"]boolValue]?@"allowed":@"not allowed"):@"unknown",
-        n[@"current_tracks"]?:@"unknown",n[@"music_limit"]?:@"unknown",SAPModeChangeBlockReason(report)?:@"The checks permit changing the configured mode; downloading is not guaranteed."];
+    NSString *unknown=SAPT(@"unknown");
+    NSString *when=[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[report[@"finished_at"]doubleValue]] dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
+    NSString *playback=p[@"allowed"]?([p[@"allowed"]boolValue]?SAPT(@"allowed"):SAPT(@"not allowed")):unknown;
+    return [@[[NSString stringWithFormat:SAPT(@"Checked at %@."),when],
+        [NSString stringWithFormat:SAPT(@"Device slots: %@ of %@ free."),l[@"free_licenses"]?:unknown,l[@"max_licenses"]?:unknown],
+        [NSString stringWithFormat:SAPT(@"Offline playback: %@."),playback],
+        [NSString stringWithFormat:SAPT(@"Downloaded tracks: %@ of %@."),n[@"current_tracks"]?:unknown,n[@"music_limit"]?:unknown],
+        SAPModeChangeBlockReason(report)?:SAPT(@"Nothing blocks a mode change. Downloads may still fail.")] componentsJoinedByString:@"\n"];
 }
 static void finishCompatibility(void) {
     if(!currentRead)return;
